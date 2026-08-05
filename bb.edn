@@ -1,0 +1,4 @@
+{:paths ["src" "test"]
+ :tasks
+ {test {:doc  "Run the suite on Babashka"
+        :task (exec 'clojure.incremental.test-runner/-main)}}}

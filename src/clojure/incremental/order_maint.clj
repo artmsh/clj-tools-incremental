@@ -30,8 +30,7 @@
 
    Nodes are atoms holding a plain map. Atoms compare and hash by identity on
    every target runtime, which is what makes a node usable as a map key and
-   what stops `=` from recursing through the list's cyclic prev/next links."
-  (:refer-clojure :exclude [count]))
+   what stops `=` from recursing through the list's cyclic prev/next links.")
 
 ;; Tag universe. MAX-TAG is 2^52 — see the exactness note in the ns docstring.
 ;; The relabel walk's `lo + size` never leaves it.
@@ -44,22 +43,33 @@
 ;; GROWTH-CEILING the test is trivially satisfied and we stop tracking it.
 (def ^:private GROWTH-CEILING 1073741824)                  ; 2^30
 
+(def ^{:dynamic true
+       :doc "Test hook: when true, every insert and relink takes the
+             whole-structure rebuild branch instead of the local one. Rebuilds
+             are what renumber every live tag at once, so this is how a test
+             exercises the renumbering path deterministically instead of
+             waiting for the growth threshold to trip. Never bind it in
+             production — it makes every insert O(n)."}
+  *force-rebuild*
+  false)
+
 (defn make-node
-  "A detached node. The engine fills the back-pointers."
+  "A detached node. The engine fills in the owner."
   [tag]
-  (atom {:tag tag :prev nil :next nil
-         :owner nil :memo-owner nil :cell-owner nil :dead false}))
+  (atom {:tag tag :prev nil :next nil :owner nil :dead false}))
 
 (defn tag [node] (:tag @node))
 (defn node-next [node] (:next @node))
-(defn node-prev [node] (:prev @node))
 (defn dead? [node] (:dead @node))
-(defn owner [node] (:owner @node))
-(defn memo-owner [node] (:memo-owner @node))
-(defn cell-owner [node] (:cell-owner @node))
+
+(defn owner
+  "Whatever the engine hung on this stamp — the read it starts, the transient
+   cell born at it, or the memo entry it ends. A stamp has at most one owner:
+   each of those mints its own stamp."
+  [node]
+  (:owner @node))
+
 (defn set-owner! [node v] (swap! node assoc :owner v) nil)
-(defn set-memo-owner! [node v] (swap! node assoc :memo-owner v) nil)
-(defn set-cell-owner! [node v] (swap! node assoc :cell-owner v) nil)
 
 (defn before?
   "Does `a` come strictly before `b`? O(1). Meaningful only for nodes that are
@@ -74,10 +84,9 @@
   (let [sentinel (make-node (quot MAX-TAG 2))]
     (atom {:head sentinel :tail sentinel :current sentinel
            :count 1 :n-ref 1
-           :relabel-count 0 :rebuild-count 0 :relabeled-nodes 0})))
+           :relabel-count 0 :rebuild-count 0})))
 
 (defn head [clock] (:head @clock))
-(defn tail [clock] (:tail @clock))
 (defn current [clock] (:current @clock))
 (defn node-count [clock] (:count @clock))
 (defn relabel-count [clock] (:relabel-count @clock))
@@ -162,9 +171,7 @@
       (cond
         (and (> size cnt) sparse?)
         (do (redistribute! first-node last-node lo hi cnt)
-            (swap! clock (fn [s] (-> s
-                                     (update :relabel-count inc)
-                                     (update :relabeled-nodes + cnt))))
+            (swap! clock update :relabel-count inc)
             nil)
 
         (or (and (identical? first-node (:head @clock))
@@ -205,7 +212,7 @@
       (swap! clock assoc :tail node))
     (swap! clock update :count inc)
     (let [{:keys [count n-ref]} @clock]
-      (if (or (> count (* 2 n-ref)) (< (* 2 count) n-ref))
+      (if (or *force-rebuild* (> count (* 2 n-ref)) (< (* 2 count) n-ref))
         (rebuild! clock)
         (assign-tag! clock node)))
     (swap! clock assoc :current node)

@@ -27,16 +27,16 @@
 
 (deftest empty-heap
   (let [heap (h/make kf)]
-    (is (zero? (h/count- heap)))
+    (is (zero? (h/size heap)))
     (is (nil? (h/pop-min! heap)))))
 
 (deftest pops-in-key-order
   (let [heap (h/make kf)
         boxes (mapv box [5 1 9 3 7 2])]
     (doseq [b boxes] (h/push! heap b))
-    (is (= 6 (h/count- heap)))
+    (is (= 6 (h/size heap)))
     (is (= [1 2 3 5 7 9] (mapv kf (drain heap))))
-    (is (zero? (h/count- heap)))))
+    (is (zero? (h/size heap)))))
 
 (deftest push-is-idempotent-per-identity
   (testing "same item pushed twice occupies one slot"
@@ -44,7 +44,7 @@
           b (box 4)]
       (h/push! heap b)
       (h/push! heap b)
-      (is (= 1 (h/count- heap)))
+      (is (= 1 (h/size heap)))
       (is (identical? b (h/pop-min! heap)))
       (is (nil? (h/pop-min! heap)))))
   (testing "equal-by-value but distinct items both fit"
@@ -54,16 +54,16 @@
       (is (= @x @y))
       (h/push! heap x)
       (h/push! heap y)
-      (is (= 2 (h/count- heap))))))
+      (is (= 2 (h/size heap))))))
 
 (deftest contains-tracks-membership
   (let [heap (h/make kf)
         b (box 1)]
-    (is (not (h/contains-item? heap b)))
+    (is (not (h/queued? heap b)))
     (h/push! heap b)
-    (is (h/contains-item? heap b))
+    (is (h/queued? heap b))
     (h/pop-min! heap)
-    (is (not (h/contains-item? heap b)))))
+    (is (not (h/queued? heap b)))))
 
 (deftest remove-by-identity
   (let [heap (h/make kf)

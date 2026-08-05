@@ -43,12 +43,7 @@
 
    Concurrency: a run is single-threaded. The ambient engine is a dynamic var,
    so an engine can be created on one thread and edited from another later, but
-   two operations must never overlap on one engine — attempting that throws
-   rather than silently corrupting the graph.
-
-   Nodes are atoms holding maps. Atoms compare and hash by identity on all
-   three runtimes, which is what makes a node usable as a map key and what
-   stops `=` from recursing through the graph's reference cycles."
+   two operations must never overlap on one engine."
   (:refer-clojure :exclude [mod read])
   (:require [clojure.incremental.heap :as heap]
             [clojure.incremental.order-maint :as om]))
@@ -63,30 +58,48 @@
 
 ;; ── nodes ────────────────────────────────────────────────────────────────────
 
+;; Every node in the graph — engine, cell, read edge, memo table and entry — is
+;; a map carrying its kind, wrapping an atom that holds the mutable fields. The
+;; kind is readable without dereferencing anything, which is what makes `mod?`
+;; a pure test: it has to stay total over arbitrary user values, and a version
+;; that dereferenced its argument would force a `delay` or block on a
+;; `promise`. The atom supplies identity: two cells holding equal values are
+;; still distinct, and `=` stops at the atom instead of recursing through the
+;; graph's reference cycles.
+
 (def ^:private TYPE :clojure.incremental/type)
 
-(defn- tagged?
-  "Is `x` a box of ours of the given kind? Total: a non-derefable `x` is simply
-   not one."
-  [x kind]
-  (and (some? x)
-       (try
-         (let [v (deref x)]
-           (and (map? v) (= kind (get v TYPE))))
-         (catch Exception _ false))))
+(defn- node [kind initial-fields]
+  {TYPE kind :state (atom initial-fields)})
+
+(defn- kind-of [x]
+  (when (map? x) (get x TYPE)))
+
+(defn- fields
+  "The node's mutable fields, as a map."
+  [x]
+  @(:state x))
+
+(defn- update-fields! [x f & args]
+  (apply swap! (:state x) f args)
+  nil)
 
 (defn mod?
   "Is `x` a modifiable?"
   [x]
-  (tagged? x :modifiable))
+  (= :modifiable (kind-of x)))
 
 (defn- as-mod [x]
   (if (mod? x)
     x
-    (fail :clojure.incremental/not-modifiable
-          "expected a modifiable")))
+    (fail :clojure.incremental/not-modifiable "expected a modifiable")))
 
-;; ── ambient engine ───────────────────────────────────────────────────────────
+(defn- without
+  "`coll` minus the one element identical to `x`."
+  [coll x]
+  (vec (remove (fn [y] (identical? y x)) coll)))
+
+;; ── the engine ───────────────────────────────────────────────────────────────
 
 ;; The doc lives in the metadata map rather than in a docstring position: clz's
 ;; `def` does not implement the (def name doc value) arity and would bind the
@@ -98,23 +111,22 @@
   nil)
 
 (defn- new-engine []
-  (atom {TYPE :engine
-         :clock (om/make)
-         :dirty (heap/make (fn [edge] (om/tag (:start @edge))))
+  (node :engine
+        {:clock (om/make)
+         :dirty (heap/make (fn [edge] (om/tag (:start (fields edge)))))
          :epoch 0
          :reader-depth 0
          :in-propagate? false
-         :in-use? false
+         :claim-depth 0
          :rerun-count 0
          :live-reads 0
          :live-transient-mods 0
          :live-memo-entries 0
          :propagate-churn 0
          :memo-hits 0
-         :transient-mods []
-         :memo-tables []
+         ;; Retired during the current pass, decided once it drains: a memo
+         ;; rescue can resurrect any of these before then.
          :pending-dead-edges []
-         :pending-dead-stamps []
          :pending-dead-mods []
          :pending-dead-memo []}))
 
@@ -123,22 +135,39 @@
       (fail :clojure.incremental/no-engine
             "no active engine — wrap the computation in with-incremental")))
 
+(defn engine-of
+  "The engine driving `h`'s computation. Internal; `clojure.incremental.debug`
+   is the only intended caller."
+  [h]
+  (:engine (fields (as-mod h))))
+
 (defn- claim!
-  "Take the engine's in-use flag for the duration of one operation. The flag is
-   not a lock: it is a best-effort guard against re-entering an engine that is
-   already running, which `future` makes possible on every target because it
-   conveys the ambient binding read-only into the new thread. A silent overlap
-   would corrupt the trace; this turns it into an error."
+  "Mark the engine busy for the duration of one operation.
+
+   Nesting on the same thread of control is legal — a body may `propagate!`,
+   and `propagate!` re-enters the engine to run readers — so the claim is a
+   depth count, not a lock. What it rejects is an operation arriving from
+   outside the running one: `future` conveys dynamic bindings read-only into a
+   new thread on all three runtimes, which makes an accidental overlap easy to
+   write, and a silent overlap corrupts the trace. Being outside the run is
+   exactly the case where the ambient engine is not this one."
   [engine]
-  (when (:in-use? @engine)
+  (when (and (pos? (:claim-depth (fields engine)))
+             (not (identical? *engine* engine)))
     (fail :clojure.incremental/engine-in-use
           "engine is already running an operation"))
-  (swap! engine assoc :in-use? true)
-  nil)
+  (update-fields! engine update :claim-depth inc))
 
 (defn- release! [engine]
-  (swap! engine assoc :in-use? false)
-  nil)
+  (update-fields! engine update :claim-depth dec))
+
+(defn- bump-churn
+  "Count a read or transient cell created during a propagation pass. A memo
+   rescue skips the creation, which is what the count is there to show."
+  [engine-fields]
+  (if (:in-propagate? engine-fields)
+    (update engine-fields :propagate-churn inc)
+    engine-fields))
 
 ;; ── cells ────────────────────────────────────────────────────────────────────
 
@@ -156,55 +185,46 @@
 
    When the value changes, every read depending on the cell is enqueued and
    detached from the cell — dependents re-establish themselves when they
-   re-execute. When it does not change, nothing is enqueued: that is the
-   pruning rule.
+   re-execute. When it does not change the write is a total no-op: the new
+   value is discarded, no write is recorded, and nothing is enqueued. That is
+   the pruning rule.
 
    `stamp?` advances the virtual clock so the next read brackets a fresh
    interval; only meaningful while a run is active.
 
    O(dependents · log queue) on a change, O(eq) otherwise."
   [engine m v stamp?]
-  (let [{:keys [written? value eq-fn out-edges]} @m]
+  (let [{:keys [written? value eq-fn out-edges]} (fields m)]
     (when (or (not written?) (not (conservative-eq eq-fn value v)))
-      (swap! m assoc :value v :written? true :write-epoch (:epoch @engine))
-      (let [dirty (:dirty @engine)]
+      (update-fields! m assoc :value v :written? true
+                      :write-epoch (:epoch (fields engine)))
+      (let [dirty (:dirty (fields engine))]
         (doseq [e out-edges]
           (heap/push! dirty e)))
-      (swap! m assoc :out-edges [])))
+      (update-fields! m assoc :out-edges [])))
   (when stamp?
-    (om/insert-after-current! (:clock @engine)))
+    (om/insert-after-current! (:clock (fields engine))))
   nil)
-
-(defn- new-modifiable [engine eq-fn transient?]
-  (atom {TYPE :modifiable
-         :value nil
-         :written? false
-         :write-epoch -1
-         :eq-fn eq-fn
-         :out-edges []
-         :engine engine
-         :birth nil
-         :transient? transient?
-         :dead-candidate? false}))
 
 (defn- mod-impl [eq-fn v write?]
   (let [engine (require-engine)
-        transient? (pos? (:reader-depth @engine))
-        m (new-modifiable engine eq-fn transient?)]
+        transient? (pos? (:reader-depth (fields engine)))
+        m (node :modifiable
+                {:value nil
+                 :written? false
+                 :write-epoch -1
+                 :eq-fn eq-fn
+                 :out-edges []
+                 :engine engine
+                 :dead-candidate? false})]
     ;; A body cell's initial write advances the clock. A transient cell defers
     ;; that advance to its birth stamp below, so exactly one stamp is minted
     ;; and it is the birth stamp.
     (when write?
       (update-cell! engine m v (not transient?)))
     (when transient?
-      (let [birth (om/insert-after-current! (:clock @engine))]
-        (om/set-cell-owner! birth m)
-        (swap! m assoc :birth birth)
-        (swap! engine (fn [s]
-                        (-> s
-                            (update :live-transient-mods inc)
-                            (update :transient-mods conj m)
-                            (update :propagate-churn (if (:in-propagate? s) inc identity)))))))
+      (om/set-owner! (om/insert-after-current! (:clock (fields engine))) m)
+      (update-fields! engine (fn [s] (-> s (update :live-transient-mods inc) bump-churn))))
     m))
 
 (defn mod
@@ -215,10 +235,15 @@
    as the cell's conservative comparator, used in place of `=` to decide
    whether a later write actually changed anything.
 
+   A destination cell must be created with the 0-arity form: `(mod v)` records
+   a write in the current run, so writing it again in that same run trips
+   write-once.
+
    A cell minted inside a read continuation or a memoized call is *transient*:
    it belongs to that sub-computation's interval and is reclaimed when the
    sub-computation is re-executed. A cell minted at the top level of the
-   `with-incremental` body is permanent."
+   `with-incremental` body is permanent, so handles to it stay valid across
+   propagations."
   ([] (mod-impl nil nil false))
   ([v] (mod-impl nil v true))
   ([eq? v] (mod-impl eq? v true)))
@@ -229,17 +254,18 @@
    computation stops being self-adjusting."
   [m]
   (let [m (as-mod m)]
-    (when-not (:written? @m)
+    (when-not (:written? (fields m))
       (fail :clojure.incremental/unset-mod "modifiable has no value yet"))
-    (:value @m)))
+    (:value (fields m))))
 
 (defn write!
   "Write `v` into `m`, ending a changeable computation. Write-once is enforced
    per run: writing the same cell twice within one (re-)execution throws."
   [m v]
   (let [engine (require-engine)
-        m (as-mod m)]
-    (when (and (:written? @m) (= (:write-epoch @m) (:epoch @engine)))
+        m (as-mod m)
+        {:keys [written? write-epoch]} (fields m)]
+    (when (and written? (= write-epoch (:epoch (fields engine))))
       (fail :clojure.incremental/write-once
             "modifiable already written in this run"))
     (update-cell! engine m v true)
@@ -251,37 +277,31 @@
    to bring the computation back up to date."
   [m v]
   (let [m (as-mod m)]
-    (update-cell! (:engine @m) m v false)
+    (update-cell! (:engine (fields m)) m v false)
     nil))
 
 ;; ── reads ────────────────────────────────────────────────────────────────────
 
-(defn- new-edge [m k start end]
-  (atom {TYPE :edge
-         :src m
-         :reader k
-         :start start
-         :end end
-         :alive? true
-         :requeue? false}))
-
 (defn- edge-present? [m e]
-  (boolean (some (fn [x] (identical? x e)) (:out-edges @m))))
+  (boolean (some (fn [x] (identical? x e)) (:out-edges (fields m)))))
+
+(defn- attach-edge! [e]
+  (let [src (:src (fields e))]
+    (when-not (edge-present? src e)
+      (update-fields! src update :out-edges conj e))))
 
 (defn- detach-edge! [e]
-  (swap! (:src @e) update :out-edges
-         (fn [v] (vec (remove (fn [x] (identical? x e)) v))))
-  nil)
+  (update-fields! (:src (fields e)) update :out-edges without e))
 
 (defn- with-reader-depth
   "Run `thunk` bracketed as a sub-computation, so cells it mints are transient.
    The depth is restored even when the body throws."
   [engine thunk]
-  (swap! engine update :reader-depth inc)
+  (update-fields! engine update :reader-depth inc)
   (try
     (thunk)
     (finally
-      (swap! engine update :reader-depth dec))))
+      (update-fields! engine update :reader-depth dec))))
 
 (defn read
   "Register a dependence of the continuation `k` on modifiable `m`, run `k`
@@ -293,119 +313,139 @@
    The interval's end stamp is dedicated to this read: it is strictly greater
    than any nested sub-read's end, so reads never alias on their boundary, and
    re-execution can reclaim the whole interval without dangling a sibling's
-   or parent's marker."
+   or parent's marker.
+
+   `k` runs inside the caller's stack frame, so nested reads nest the stack —
+   fold wide inputs with a balanced combiner tree, not a linear chain."
   [m k]
   (let [engine (require-engine)
         m (as-mod m)]
-    (when-not (:written? @m)
+    (when-not (:written? (fields m))
       (fail :clojure.incremental/unset-mod "read of a modifiable with no value"))
-    (let [clock (:clock @engine)
+    (let [clock (:clock (fields engine))
           start (om/insert-after-current! clock)]
-      (with-reader-depth engine (fn [] (k (:value @m))))
+      (with-reader-depth engine (fn [] (k (:value (fields m)))))
       (let [end (om/insert-after-current! clock)
-            edge (new-edge m k start end)]
+            edge (node :edge {:src m :reader k :start start :end end
+                              :alive? true :requeue? false})]
         ;; The start stamp points back at its read so the interval walk in
         ;; `propagate!` can recover the read from a stamp.
         (om/set-owner! start edge)
-        (swap! m update :out-edges conj edge)
-        (swap! engine (fn [s]
-                        (-> s
-                            (update :live-reads inc)
-                            (update :propagate-churn (if (:in-propagate? s) inc identity)))))
+        ;; Registered only now that the body has returned: a write to `m` from
+        ;; inside `k` must not enqueue the read that is still running.
+        (update-fields! m update :out-edges conj edge)
+        (update-fields! engine (fn [s] (-> s (update :live-reads inc) bump-churn)))
         nil))))
 
+;; ── interval walks ───────────────────────────────────────────────────────────
+
+(defn- walk-interval
+  "Apply `(f stamp last?)` to each stamp from `from` through `to` inclusive,
+   following the successor captured *before* `f` runs. Both callers mutate the
+   list as they go — one unlinks each stamp, the other relinks it elsewhere —
+   and reading the successor afterwards would walk the new list.
+
+   Stops at `to`, or at the end of the chain if `to` is not reachable."
+  [from to f]
+  (loop [s from]
+    (when s
+      (let [last? (identical? s to)
+            nxt (om/node-next s)]
+        (f s last?)
+        (when-not last?
+          (recur nxt))))))
+
 ;; ── memo ─────────────────────────────────────────────────────────────────────
-
-(defn- memo-table? [x] (tagged? x :memo-table))
-
-(defn- memo-new []
-  (let [engine (require-engine)
-        t (atom {TYPE :memo-table :entries [] :engine engine})]
-    (swap! engine update :memo-tables conj t)
-    t))
 
 (defn- rescue!
   "Reuse a memo entry's recorded sub-trace instead of re-running its function.
 
    Every stamp in the entry's interval is re-linked after the current time,
-   keeping its identity and back-pointers, and the reads, transient cells and
+   keeping its identity and its owner, and the reads, transient cells and
    nested entries those stamps own are un-retired. Reads come back *without*
    their continuations being re-invoked — that is the whole saving. A rescued
-   read whose own source changed is still queued, so change propagation fixes
-   it up afterwards; that fusion is what keeps the result correct.
+   read whose own source changed is still owed a re-execution, so it goes back
+   on the queue; that fusion with change propagation is what keeps the result
+   correct.
 
-   The interval walk follows the frozen successor chain the retirement left
-   behind. O(interval)."
+   Nested entries are adopted by containment, with no key check of their own.
+   Rescuing clears the entry's retired flag, so one entry serves at most one
+   call per pass: N in-window calls on the same key consume N recorded entries,
+   and a surplus call misses and records afresh.
+
+   O(interval)."
   [engine entry]
-  (let [clock (:clock @engine)
-        dirty (:dirty @engine)
-        te (:te @entry)]
-    (loop [s (:ts @entry)]
-      (when s
-        (let [at-end? (identical? s te)
-              nxt (om/node-next s)]                     ; frozen; capture before relink
-          (om/relink-after-current! clock s)
-          (when-let [e (om/owner s)]
-            (when-not (:alive? @e)
-              (swap! e assoc :alive? true)
-              (when-not (edge-present? (:src @e) e)
-                (swap! (:src @e) update :out-edges conj e))
-              ;; It was pulled out of the dirty queue when it was retired. Its
-              ;; source had changed, so it still owes a re-execution.
-              (when (:requeue? @e)
-                (swap! e assoc :requeue? false)
-                (heap/push! dirty e))))
-          (when-let [c (om/cell-owner s)]
-            (swap! c assoc :dead-candidate? false))
-          (when-let [en (om/memo-owner s)]
-            (swap! en assoc :dead-candidate? false))
-          (when-not at-end?
-            (recur nxt)))))
-    (swap! entry assoc :dead-candidate? false)
-    (swap! engine update :memo-hits inc)
-    nil))
+  (let [clock (:clock (fields engine))
+        dirty (:dirty (fields engine))]
+    (walk-interval
+      (:ts (fields entry)) (:te (fields entry))
+      (fn [s _last?]
+        (om/relink-after-current! clock s)
+        (when-let [owned (om/owner s)]
+          (case (kind-of owned)
+            :edge (when-not (:alive? (fields owned))
+                    (update-fields! owned assoc :alive? true)
+                    (attach-edge! owned)
+                    ;; It was pulled out of the dirty queue when it was
+                    ;; retired, because its source had changed.
+                    (when (:requeue? (fields owned))
+                      (update-fields! owned assoc :requeue? false)
+                      (heap/push! dirty owned)))
+            (:modifiable :memo-entry) (update-fields! owned assoc :dead-candidate? false)
+            nil))))
+    ;; Liveness accounting is by omission: the post-pass sweep skips whatever
+    ;; is no longer flagged. Adding counts back here would double-count.
+    (update-fields! entry assoc :dead-candidate? false)
+    (update-fields! engine update :memo-hits inc)))
+
+(defn- rescuable-entry
+  "The retired entry of `tbl` recorded under `k`, if this pass has one. Only
+   entries the current pass retired are eligible, and that membership *is* the
+   memo window: it says the entry's interval lay inside the read being
+   re-executed."
+  [tbl k]
+  (first (filter (fn [en]
+                   (let [f (fields en)]
+                     (and (:dead-candidate? f) (= (:key f) k))))
+                 (:entries (fields tbl)))))
 
 (defn- memo-call [tbl f k]
   (let [engine (require-engine)]
-    (when-not (memo-table? tbl)
-      (fail :clojure.incremental/not-memo-table "expected a memo table"))
-    (or
-      ;; Hit: only entries collected into this propagation step's retired set
-      ;; are eligible, and that membership *is* the memo window — it says the
-      ;; entry's interval lay inside the read being re-executed.
-      (when (:in-propagate? @engine)
-        (when-let [entry (first (filter (fn [en]
-                                          (and (:dead-candidate? @en)
-                                               (= (:key @en) k)))
-                                        (:entries @tbl)))]
-          (rescue! engine entry)
-          {:result (:result @entry)}))
+    (if-let [entry (and (:in-propagate? (fields engine))
+                        (rescuable-entry tbl k))]
+      (do (rescue! engine entry)
+          (:result (fields entry)))
       ;; Miss: run f and record the sub-trace it produces. Both bracket stamps
       ;; are dedicated, which makes the interval fully interior and therefore
       ;; walkable by a later rescue.
-      (let [clock (:clock @engine)
+      (let [clock (:clock (fields engine))
             ts (om/insert-after-current! clock)
             result (with-reader-depth engine (fn [] (apply f k)))
             te (om/insert-after-current! clock)
-            entry (atom {TYPE :memo-entry
-                         :key k :result result :ts ts :te te
-                         :table tbl :dead-candidate? false})]
-        (om/set-memo-owner! te entry)
-        (swap! tbl update :entries conj entry)
-        (swap! engine update :live-memo-entries inc)
-        {:result result}))
-    ))
+            entry (node :memo-entry {:key k :result result :ts ts :te te
+                                     :table tbl :dead-candidate? false})]
+        (om/set-owner! te entry)
+        (update-fields! tbl update :entries conj entry)
+        (update-fields! engine update :live-memo-entries inc)
+        result))))
 
 (defn memo
   "Wrap a self-adjusting function so that re-executing a read can reuse the
    sub-trace of a call it already made, instead of running the function again.
+   The key is the realized argument vector, compared with `=`.
 
-   The key is the realized argument vector, compared with `=`. Must be called
-   inside a run — the table belongs to the engine."
+   This is not `memoize`: a hit is served only while propagation is
+   re-executing a read, and it returns the value the function returned last
+   time *without* re-running it. That is sound only for a function whose result
+   depends on its arguments alone and which writes only into cells it mints
+   itself. Two identical calls in one initial run both miss.
+
+   Must be called inside a run — the table belongs to the engine."
   [f]
-  (let [tbl (memo-new)]
+  (let [engine (require-engine)
+        tbl (node :memo-table {:entries [] :engine engine})]
     (fn [& args]
-      (:result (memo-call tbl f (vec args))))))
+      (memo-call tbl f (vec args)))))
 
 ;; ── propagation ──────────────────────────────────────────────────────────────
 
@@ -413,12 +453,38 @@
   "Mark a read obsolete: detach it from its source and pull it out of the dirty
    queue, remembering whether it was queued so a rescue can put it back."
   [engine e]
-  (swap! e assoc :alive? false)
+  (update-fields! e assoc :alive? false)
   (detach-edge! e)
-  (when (heap/remove-item! (:dirty @engine) e)
-    (swap! e assoc :requeue? true))
-  (swap! engine update :pending-dead-edges conj e)
-  nil)
+  (when (heap/remove-item! (:dirty (fields engine)) e)
+    (update-fields! e assoc :requeue? true))
+  (update-fields! engine update :pending-dead-edges conj e))
+
+(defn- retire-owner! [engine owned]
+  (case (kind-of owned)
+    :edge (when (:alive? (fields owned))
+            (retire-read! engine owned))
+    :modifiable (when-not (:dead-candidate? (fields owned))
+                  (update-fields! owned assoc :dead-candidate? true)
+                  (update-fields! engine update :pending-dead-mods conj owned))
+    ;; A retired entry stays in its table: it is exactly what this pass's
+    ;; rescues draw on. Only what is still retired at the end is dropped.
+    :memo-entry (when-not (:dead-candidate? (fields owned))
+                  (update-fields! owned assoc :dead-candidate? true)
+                  (update-fields! engine update :pending-dead-memo conj owned))
+    nil))
+
+(defn- check-nesting!
+  "A stamp strictly inside a retired interval must belong to a read whose own
+   interval nests inside it. Anything else means the walk is about to strand a
+   start or end marker — an internal-consistency tripwire, not a user error."
+  [e r]
+  (when (= :edge (kind-of r))
+    (let [outer (fields e)
+          inner (fields r)]
+      (when-not (and (om/before? (:start outer) (:start inner))
+                     (not (om/before? (:end outer) (:end inner))))
+        (fail :clojure.incremental/interval-invariant
+              "read interval is not nested inside the interval being retired")))))
 
 (defn- retire-interval!
   "Delete the obsolete sub-trace of read `e`: everything the clock holds in
@@ -432,102 +498,79 @@
 
    O(interval)."
   [engine e]
-  (let [clock (:clock @engine)
-        te (:end @e)
-        ts (:start @e)]
-    (loop [s (om/node-next ts)]
-      (when s
-        (let [at-end? (identical? s te)
-              nxt (om/node-next s)]
-          (when-not at-end?
-            (when-let [r (om/owner s)]
-              ;; A stamp interior to the interval must belong to a read whose
-              ;; own interval nests inside it. Otherwise the walk is about to
-              ;; strand a start or end marker.
-              (when-not (and (om/before? ts (:start @r))
-                             (not (om/before? te (:end @r))))
-                (fail :clojure.incremental/interval-invariant
-                      "read interval is not nested inside the interval being retired"))
-              (when (:alive? @r)
-                (retire-read! engine r)))
-            (when-let [c (om/cell-owner s)]
-              (when-not (:dead-candidate? @c)
-                (swap! c assoc :dead-candidate? true)
-                (swap! engine update :pending-dead-mods conj c)))
-            (when-let [en (om/memo-owner s)]
-              (when-not (:dead-candidate? @en)
-                (swap! en assoc :dead-candidate? true)
-                (swap! engine update :pending-dead-memo conj en))))
-          (om/unlink! clock s)
-          (swap! engine update :pending-dead-stamps conj s)
-          (when-not at-end?
-            (recur nxt)))))))
+  (let [clock (:clock (fields engine))]
+    (walk-interval
+      (om/node-next (:start (fields e))) (:end (fields e))
+      (fn [s last?]
+        (when-not last?
+          (when-let [owned (om/owner s)]
+            (check-nesting! e owned)
+            (retire-owner! engine owned)))
+        ;; Unlinking leaves the stamp's own successor pointer intact, which is
+        ;; the chain a later rescue walks.
+        (om/unlink! clock s)))))
 
 (defn- abandon-queue!
-  "A reader threw. Retire the read that threw plus whatever is still queued, so
-   the engine is left consistent rather than half-updated."
+  "A reader threw. Retire the read that threw plus whatever is still queued.
+   Reclamation does not run, so the engine keeps the retired residue and is
+   left inconsistent — the exception is a signal to rebuild, not to retry."
   [engine e]
-  (swap! e assoc :alive? false)
-  (let [dirty (:dirty @engine)]
+  (update-fields! e assoc :alive? false)
+  (let [dirty (:dirty (fields engine))]
     (loop []
       (when-let [q (heap/pop-min! dirty)]
-        (swap! q assoc :alive? false)
-        (recur))))
-  nil)
+        (update-fields! q assoc :alive? false)
+        (recur)))))
 
 (defn- reclaim!
   "Account for everything still retired now that the queue has drained. A memo
    rescue cleared these flags on whatever it resurrected, so those are skipped
-   and stay live. Memory itself is the host's problem — this only maintains the
+   and stay live. Memory itself is the host's problem — this maintains only the
    liveness counts that make space history-independent."
   [engine]
-  (let [{:keys [pending-dead-edges pending-dead-mods pending-dead-memo]} @engine]
+  (let [{:keys [pending-dead-edges pending-dead-mods pending-dead-memo]} (fields engine)]
     (doseq [e pending-dead-edges]
-      (when-not (:alive? @e)
-        (swap! engine update :live-reads dec)))
+      (when-not (:alive? (fields e))
+        (update-fields! engine update :live-reads dec)))
     (doseq [c pending-dead-mods]
-      (when (:dead-candidate? @c)
-        (swap! engine (fn [s]
-                        (-> s
-                            (update :transient-mods
-                                    (fn [v] (vec (remove (fn [x] (identical? x c)) v))))
-                            (update :live-transient-mods dec))))))
+      (when (:dead-candidate? (fields c))
+        (update-fields! engine update :live-transient-mods dec)))
     (doseq [en pending-dead-memo]
-      (when (:dead-candidate? @en)
-        (swap! (:table @en) update :entries
-               (fn [v] (vec (remove (fn [x] (identical? x en)) v))))
-        (swap! engine update :live-memo-entries dec)))
-    (swap! engine assoc
-           :pending-dead-edges []
-           :pending-dead-stamps []
-           :pending-dead-mods []
-           :pending-dead-memo [])
-    nil))
+      (when (:dead-candidate? (fields en))
+        (update-fields! (:table (fields en)) update :entries without en)
+        (update-fields! engine update :live-memo-entries dec)))
+    (update-fields! engine assoc
+                    :pending-dead-edges []
+                    :pending-dead-mods []
+                    :pending-dead-memo [])))
+
+(defn- rerun! [engine e]
+  (let [clock (:clock (fields engine))]
+    ;; A new epoch lets the re-executed reader write its destination again
+    ;; without tripping write-once. One epoch per re-execution, so each
+    ;; destination is writable exactly once within it.
+    (update-fields! engine (fn [s] (-> s (update :epoch inc) (update :rerun-count inc))))
+    (om/set-current! clock (:start (fields e)))
+    (try
+      (with-reader-depth engine
+        (fn [] ((:reader (fields e)) (:value (fields (:src (fields e)))))))
+      (catch Exception ex
+        (abandon-queue! engine e)
+        (throw ex)))
+    ;; Re-bracket with a fresh private end stamp and put the edge back on its
+    ;; source. The edge is reused, not replaced: its identity is what the queue
+    ;; and the stamps refer to.
+    (update-fields! e assoc :end (om/insert-after-current! clock))
+    (attach-edge! e)
+    (update-fields! e assoc :alive? true)))
 
 (defn- propagate-loop! [engine]
-  (let [clock (:clock @engine)
-        dirty (:dirty @engine)]
+  (let [dirty (:dirty (fields engine))]
     (loop []
       (when-let [e (heap/pop-min! dirty)]
-        (when (:alive? @e)
-          (let [ts (:start @e)]
-            (retire-interval! engine e)
-            ;; A new epoch lets the re-executed reader write its destination
-            ;; again without tripping the write-once check.
-            (swap! engine (fn [s] (-> s (update :epoch inc) (update :rerun-count inc))))
-            (om/set-current! clock ts)
-            (try
-              (with-reader-depth engine (fn [] ((:reader @e) (:value @(:src @e)))))
-              (catch Exception ex
-                (abandon-queue! engine e)
-                (throw ex)))
-            ;; Re-bracket with a fresh private end stamp and put the edge back
-            ;; on its source. The edge itself is reused, not replaced: its
-            ;; identity is what the dirty queue and the stamps refer to.
-            (swap! e assoc :end (om/insert-after-current! clock))
-            (when-not (edge-present? (:src @e) e)
-              (swap! (:src @e) update :out-edges conj e))
-            (swap! e assoc :alive? true)))
+        (when (:alive? (fields e))
+          (retire-interval! engine e)
+          (rerun! engine e))
         (recur)))))
 
 (defn propagate!
@@ -538,16 +581,16 @@
    O(re-executed reads · log queue), plus O(interval) to retire each
    re-executed read's obsolete sub-trace."
   [h]
-  (let [engine (:engine @(as-mod h))]
+  (let [engine (engine-of h)]
     (claim! engine)
     (try
       (binding [*engine* engine]
-        (swap! engine assoc :propagate-churn 0 :in-propagate? true)
+        (update-fields! engine assoc :propagate-churn 0 :in-propagate? true)
         (try
           (propagate-loop! engine)
           (reclaim! engine)
           (finally
-            (swap! engine assoc :in-propagate? false))))
+            (update-fields! engine assoc :in-propagate? false))))
       (finally
         (release! engine)))
     nil))

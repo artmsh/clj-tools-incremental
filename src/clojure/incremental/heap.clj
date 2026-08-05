@@ -1,6 +1,6 @@
 (ns clojure.incremental.heap
   "Indexed binary min-heap: `push!` / `pop-min!` / `remove-item!` are all
-   O(log n), `contains-item?` and `count-` are O(1).
+   O(log n), `queued?` and `size` are O(1).
 
    Two properties the engine depends on, which a plain priority queue does not
    give:
@@ -21,8 +21,7 @@
    Keys are read through `key-fn` at comparison time, never cached. The heap is
    therefore valid under key mutation that preserves the relative order of the
    items it holds — exactly what the order-maintenance clock guarantees for
-   linked nodes."
-  (:refer-clojure :exclude [count]))
+   linked nodes.")
 
 (defn make
   "A heap ordering items by `(key-fn item)`, ascending."
@@ -50,7 +49,7 @@
           s)))))
 
 (defn- sift-down [s from]
-  (let [n (clojure.core/count (:items s))]
+  (let [n (count (:items s))]
     (loop [s s i from]
       (let [l (inc (* 2 i))
             r (+ 2 (* 2 i))
@@ -64,7 +63,7 @@
   "Remove the item at index `i`, restoring the heap invariant. O(log n)."
   [s i]
   (let [items (:items s)
-        n (clojure.core/count items)
+        n (count items)
         gone (nth items i)
         tail (nth items (dec n))
         last? (= i (dec n))
@@ -86,7 +85,7 @@
          (fn [s]
            (if (contains? (:idx s) item)
              s
-             (let [i (clojure.core/count (:items s))]
+             (let [i (count (:items s))]
                (sift-up (assoc s
                                :items (conj (:items s) item)
                                :idx (assoc (:idx s) item i))
@@ -111,10 +110,10 @@
       (do (reset! heap (drop-at s i)) true)
       false)))
 
-(defn contains-item? [heap item]
+(defn queued? [heap item]
   (contains? (:idx @heap) item))
 
-(defn count-
+(defn size
   "Number of queued items."
   [heap]
-  (clojure.core/count (:items @heap)))
+  (count (:items @heap)))

@@ -78,7 +78,9 @@ Errors carry a stable programmatic identity in their `ex-data`. Match on
 `(:error (ex-data e))`, not on the message:
 
 `:clojure.incremental/no-engine`, `/not-modifiable`, `/unset-mod`,
-`/write-once`, `/engine-in-use`.
+`/write-once`, `/engine-in-use`. One more, `/interval-invariant`, reports an
+internal-consistency failure rather than a misuse — if you ever see it, it is a
+bug in this library.
 
 ## Things that will bite you
 
@@ -103,16 +105,23 @@ inputs with a balanced combiner tree (O(log N) deep), not a linear chain —
 
 **A run is single-threaded.** The ambient engine is a dynamic var, so an engine
 may be created on one thread and edited from another later, but two operations
-must never overlap on one engine. `future` conveys dynamic bindings read-only
-into a new thread on all three runtimes, which makes an accidental overlap easy
-to write; attempting one throws `:clojure.incremental/engine-in-use` rather
-than silently corrupting the trace.
+must never overlap on one engine. Nesting on one thread of control is fine —
+a body may `change!` and `propagate!` the graph it is still building. What
+throws `:clojure.incremental/engine-in-use` is an operation arriving from
+outside the running one, which is the shape that corrupts a trace. `future`
+conveys dynamic bindings read-only into a new thread on all three runtimes, so
+the guard cannot catch every overlap it might create; it catches the ones
+reaching the engine without the ambient binding.
 
-**`memo` is not `memoize`.** It serves a hit only while re-executing a read
-during propagation, and a hit returns the value the function returned last time
-without re-running it. That is sound only for a function whose result depends
-on its arguments alone and which writes only into cells it mints itself. Two
-identical calls in one initial run both miss.
+**`memo` is not `memoize`.** It serves a hit only while propagation is
+re-executing a read, and a hit returns the value the function returned last
+time *without* re-running it. So the function's return value must depend on its
+arguments alone. Deriving the return value from a `read` — even indirectly, by
+returning `deref-mod` of a cell the body filled — goes stale on a hit, and
+nothing is dirty that would fix it. Have the body **write into a cell** and let
+downstream `read` that cell instead; then a rescued sub-trace whose own source
+changed still re-runs and the update flows through. Two identical calls in one
+initial run both miss.
 
 **A reader that throws during `propagate!` poisons the engine.** The exception
 surfaces, but the remaining queue is discarded and the dependence graph is left

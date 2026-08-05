@@ -14,45 +14,42 @@
   (:require [clojure.incremental :as inc]
             [clojure.incremental.order-maint :as om]))
 
-(defn- engine-of [h]
-  (if (inc/mod? h)
-    (:engine @h)
-    (throw (ex-info "expected a modifiable"
-                    {:error :clojure.incremental/not-modifiable}))))
+(defn- stat [h k]
+  (k @(:state (inc/engine-of h))))
 
 (defn rerun-count
   "Reader re-executions this engine has performed across all propagations."
   [h]
-  (:rerun-count @(engine-of h)))
+  (stat h :rerun-count))
 
 (defn propagate-churn
   "Reads and transient cells *recreated* during the most recent propagation. A
    memo rescue skips recreation, so this is what shows memo earning its keep."
   [h]
-  (:propagate-churn @(engine-of h)))
+  (stat h :propagate-churn))
 
 (defn memo-hits
-  "Sub-traces reused instead of recomputed."
+  "Sub-traces reused instead of recomputed, over this engine's whole life."
   [h]
-  (:memo-hits @(engine-of h)))
+  (stat h :memo-hits))
 
 (defn live-reads
   "Read edges currently in the dependence graph."
   [h]
-  (:live-reads @(engine-of h)))
+  (stat h :live-reads))
 
 (defn live-stamps
   "Stamps currently on the virtual clock, sentinel included."
   [h]
-  (om/node-count (:clock @(engine-of h))))
+  (om/node-count (stat h :clock)))
 
 (defn live-mods
   "Transient cells currently live — those minted inside a read or a memoized
    call. Body cells are permanent and not counted."
   [h]
-  (:live-transient-mods @(engine-of h)))
+  (stat h :live-transient-mods))
 
 (defn live-memo
   "Memo entries currently recorded across all of this engine's tables."
   [h]
-  (:live-memo-entries @(engine-of h)))
+  (stat h :live-memo-entries))

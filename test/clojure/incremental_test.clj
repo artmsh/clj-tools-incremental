@@ -5,6 +5,7 @@
    require the two to agree."
   (:require [clojure.incremental :as inc]
             [clojure.incremental.debug :as dbg]
+            [clojure.incremental.order-maint :as om]
             [clojure.incremental.rng :as rng]
             [clojure.test :refer [deftest is testing]]))
 
@@ -219,20 +220,43 @@
       (inc/propagate! out)
       (is (= (from-scratch-linear 2 2 3) (inc/deref-mod out))))))
 
-(deftest reentering-a-running-engine-is-refused
-  (testing "propagate! from inside a read of the same engine"
-    (let [{:keys [a out]}
-          (inc/with-incremental []
-            (let [a (inc/mod 1) out (inc/mod)]
-              (inc/read a (fn [av] (inc/write! out av)))
-              {:a a :out out}))]
-      ;; the engine is idle here, so this is the legal case
-      (inc/change! a 2)
-      (inc/propagate! out)
-      (is (= 2 (inc/deref-mod out)))))
-  (testing "a nested run inside a body is a separate engine, not a re-entry"
-    (is (= 7 (inc/with-incremental []
-               (inc/with-incremental [] 7))))))
+(deftest editing-inside-the-body-is-legal
+  (testing "change! and propagate! from inside the body that built the graph"
+    (is (= 420
+           (inc/with-incremental []
+             (let [a (inc/mod 1) out (inc/mod)]
+               (inc/read a (fn [av] (inc/write! out (* 10 av))))
+               (inc/change! a 42)
+               (inc/propagate! out)
+               (inc/deref-mod out)))))))
+
+(deftest a-nested-run-is-a-separate-engine
+  (is (= 7 (inc/with-incremental []
+             (inc/with-incremental [] 7)))))
+
+(deftest an-operation-arriving-from-outside-a-run-is-refused
+  (testing "the guard catches an overlapping operation, which is what corrupts a trace"
+    (let [captured (atom nil)
+          out (inc/with-incremental []
+                (let [a (inc/mod 1) out (inc/mod)]
+                  (inc/read a (fn [av] (inc/write! out av)))
+                  ;; stand in for another thread reaching the engine mid-run:
+                  ;; no ambient engine, engine already claimed
+                  (reset! captured
+                          (binding [inc/*engine* nil]
+                            (err (fn [] (inc/propagate! out)))))
+                  out))]
+      (is (= :clojure.incremental/engine-in-use @captured))
+      (is (= 1 (inc/deref-mod out)) "and the run itself completed"))))
+
+(deftest mod-predicate-does-not-force-its-argument
+  (testing "a type test must be total over user values, not deref them"
+    (let [forced (atom false)
+          d (delay (reset! forced true) :forced)]
+      (is (not (inc/mod? d)))
+      (is (false? @forced) "the delay was not realized"))
+    (is (not (inc/mod? (promise))) "and a promise did not block")
+    (is (not (inc/mod? (atom {:clojure.incremental/type :modifiable}))))))
 
 (deftest reader-throwing-during-propagate-surfaces
   (let [{:keys [a out]}
@@ -512,6 +536,98 @@
               (inc/change! (nth leaves (rng/next-int r n)) (rng/next-int r 50)))
             (inc/propagate! root)
             (is (= (sum-of leaves) (inc/deref-mod root)) (str "seed " seed))))))))
+
+(deftest fuzz-under-forced-clock-rebuild
+  (testing "renumbering every live tag on every insert keeps results exact"
+    ;; This is the test that could falsify the dirty queue's central claim.
+    ;; The queue is keyed on clock position, and a rebuild rewrites every live
+    ;; tag at once; holding only linked stamps is what is supposed to make that
+    ;; safe without re-heapifying. Forcing a rebuild per insert turns a rare
+    ;; event into every event.
+    (binding [om/*force-rebuild* true]
+      (doseq [seed (range 30)]
+        (let [r (rng/make seed)
+              n (+ 2 (rng/next-int r 8))
+              {:keys [leaves root]} (inc/with-incremental [] (build-sum-tree n))]
+          (is (= (sum-of leaves) (inc/deref-mod root)) (str "seed " seed " initial"))
+          (dotimes [step 8]
+            (let [edits (inc (rng/next-int r 3))]
+              (dotimes [_ edits]
+                (inc/change! (nth leaves (rng/next-int r n)) (rng/next-int r 50)))
+              (inc/propagate! root)
+              (is (= (sum-of leaves) (inc/deref-mod root))
+                  (str "seed " seed " step " step)))))))))
+
+(defn- memo-fusion-graph
+  "out <- mid <- (memoized body reading base). The memoized function's result
+   depends only on its key; what it computes from `base` it *writes* into a
+   cell. That is the shape memo supports, and it is what makes the fusion
+   observable: rescuing the body's recorded sub-trace must still leave the read
+   of `base` owing a re-execution when `base` changed."
+  []
+  (inc/with-incremental []
+    (let [trig (inc/mod 0)
+          base (inc/mod 100)
+          mid (inc/mod)
+          out (inc/mod)
+          g (inc/memo (fn [tag]
+                        (inc/read base (fn [bv] (inc/write! mid (+ bv tag))))
+                        :ok))]
+      (inc/read trig (fn [_] (g 7)))
+      (inc/read mid (fn [mv] (inc/write! out mv)))
+      {:trig trig :base base :out out})))
+
+(deftest memo-fusion-rescued-read-still-reruns
+  (let [{:keys [trig base out]} (memo-fusion-graph)]
+    (is (= 107 (inc/deref-mod out)))
+    ;; dirty the trigger (which opens the rescue window) and the memoized
+    ;; body's own source in the same pass
+    (inc/change! trig 1)
+    (inc/change! base 200)
+    (inc/propagate! out)
+    (is (= 207 (inc/deref-mod out)))
+    (is (pos? (dbg/memo-hits out)) "the sub-trace was reused, not rebuilt")
+    (inc/change! base 300)
+    (inc/propagate! out)
+    (is (= 307 (inc/deref-mod out)))))
+
+(deftest memo-fusion-under-forced-clock-rebuild
+  (testing "rescue relinks stamps, so a requeued read comes back at a new clock position"
+    (binding [om/*force-rebuild* true]
+      (doseq [seed (range 20)]
+        (let [r (rng/make seed)
+              {:keys [trig base out]} (memo-fusion-graph)]
+          (dotimes [_ 8]
+            (inc/change! trig (rng/next-int r 20))
+            (when (odd? (rng/next-int r 2))
+              (inc/change! base (+ 100 (rng/next-int r 20))))
+            (inc/propagate! out)
+            (is (= (+ (inc/deref-mod base) 7) (inc/deref-mod out))
+                (str "seed " seed))))))))
+
+(deftest memo-hit-is-stale-when-the-result-itself-depends-on-a-read
+  (testing "documented limit: a rescue returns the recorded result without re-running"
+    ;; Here the memoized function's *return value* is derived from `base`. A
+    ;; hit does not re-run the function, and nothing is dirty that would fix
+    ;; the returned scalar, so the result goes stale. The reference engine
+    ;; behaves identically; the shape in `memo-fusion-graph` is the one to use.
+    (let [{:keys [trig base out]}
+          (inc/with-incremental []
+            (let [trig (inc/mod 0)
+                  base (inc/mod 100)
+                  out (inc/mod)
+                  g (inc/memo (fn [tag]
+                                (let [mid (inc/mod)]
+                                  (inc/read base (fn [bv] (inc/write! mid (+ bv tag))))
+                                  (inc/deref-mod mid))))]
+              (inc/read trig (fn [tv] (inc/write! out (+ tv (g 7)))))
+              {:trig trig :base base :out out}))]
+      (is (= 107 (inc/deref-mod out)))
+      (inc/change! trig 1)
+      (inc/change! base 200)
+      (inc/propagate! out)
+      (is (= 108 (inc/deref-mod out))
+          "stale by design: 208 would require re-running the memoized function"))))
 
 (deftest fuzz-space-integrity-under-edits
   (doseq [seed (range 20)]

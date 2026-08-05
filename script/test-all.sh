@@ -15,13 +15,17 @@ bb test || fail=1
 echo
 echo "── clz ─────────────────────────────────────────────────────"
 # clz has no classpath notion; -L adds load paths, and its own `test`
-# subcommand discovers deftests. It reports failures in its summary rather
-# than through the exit code, so the summary is what gets checked.
+# subcommand discovers deftests. Output is captured to keep the summary
+# readable, so the `|| fail=1` is what carries the exit status past `set -e` —
+# without it a failing run aborts the script before it can report.
 clz_out=$(clz -L src -L test test test/clojure/incremental_test.clj \
                                  test/clojure/incremental/heap_test.clj \
-                                 test/clojure/incremental/order_maint_test.clj 2>&1)
+                                 test/clojure/incremental/order_maint_test.clj 2>&1) || fail=1
 echo "$clz_out" | tail -4
-if ! echo "$clz_out" | grep -qE '0 failures, 0 errors'; then
+# Belt and braces, since an exit code is one bit and easy to lose. The leading
+# space matters: without it "10 failures, 0 errors" contains the pattern and a
+# broken run reports green.
+if ! echo "$clz_out" | grep -q ' 0 failures, 0 errors'; then
   fail=1
 fi
 

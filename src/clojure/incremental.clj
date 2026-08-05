@@ -442,8 +442,8 @@
 
    Must be called inside a run — the table belongs to the engine."
   [f]
-  (let [engine (require-engine)
-        tbl (node :memo-table {:entries [] :engine engine})]
+  (require-engine)                                          ; a table outside a run is meaningless
+  (let [tbl (node :memo-table {:entries []})]
     (fn [& args]
       (memo-call tbl f (vec args)))))
 

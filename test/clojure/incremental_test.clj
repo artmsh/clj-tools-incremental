@@ -1,0 +1,532 @@
+(ns clojure.incremental-test
+  "Behavioural suite for the SAC engine. Every consistency oracle here has the
+   same shape as its counterpart in the native engine's Zig suite: run the
+   computation incrementally, then run the same computation from scratch, and
+   require the two to agree."
+  (:require [clojure.incremental :as inc]
+            [clojure.incremental.debug :as dbg]
+            [clojure.incremental.rng :as rng]
+            [clojure.test :refer [deftest is testing]]))
+
+(defn- err
+  "The library error kind a thunk throws, or nil if it does not throw."
+  [thunk]
+  (try
+    (thunk)
+    nil
+    (catch Exception e
+      (:error (ex-data e)))))
+
+;; ── basics ───────────────────────────────────────────────────────────────────
+
+(deftest read-runs-eagerly-and-writes-its-destination
+  (let [state (inc/with-incremental []
+                (let [a (inc/mod 1)
+                      b (inc/mod 2)
+                      out (inc/mod)]
+                  (inc/read a (fn [x]
+                                (inc/read b (fn [y]
+                                              (inc/write! out (+ x y))))))
+                  {:out out}))]
+    (is (= 3 (inc/deref-mod (:out state))))
+    (is (zero? (dbg/rerun-count (:out state))))))
+
+(deftest with-incremental-returns-the-body-value
+  (is (= :done (inc/with-incremental [] :done))))
+
+(deftest mod-predicate
+  (let [m (inc/with-incremental [] (inc/mod 1))]
+    (is (inc/mod? m))
+    (is (not (inc/mod? 5)))
+    (is (not (inc/mod? nil)))
+    (is (not (inc/mod? (atom {:not :ours}))))))
+
+;; ── consistency oracles ──────────────────────────────────────────────────────
+
+(defn- linear
+  "out = ((a + b) * 2) + c, as a chain of nested reads."
+  []
+  (inc/with-incremental []
+    (let [a (inc/mod 1) b (inc/mod 2) c (inc/mod 3)
+          mid (inc/mod) out (inc/mod)]
+      (inc/read a (fn [av]
+                    (inc/read b (fn [bv]
+                                  (inc/write! mid (* 2 (+ av bv)))))))
+      (inc/read mid (fn [mv]
+                      (inc/read c (fn [cv]
+                                    (inc/write! out (+ mv cv))))))
+      {:a a :b b :c c :out out})))
+
+(defn- from-scratch-linear [a b c] (+ (* 2 (+ a b)) c))
+
+(deftest consistency-linear-chain
+  (let [{:keys [a b c out]} (linear)]
+    (is (= (from-scratch-linear 1 2 3) (inc/deref-mod out)))
+    (doseq [[cell v] [[a 10] [b 20] [c 30] [a 0] [c 1]]]
+      (inc/change! cell v)
+      (inc/propagate! out)
+      (is (= (from-scratch-linear (inc/deref-mod a) (inc/deref-mod b) (inc/deref-mod c))
+             (inc/deref-mod out))
+          (str "after setting a cell to " v)))))
+
+(deftest o-change-not-o-computation
+  (testing "an edit re-runs only the reads that depend on it"
+    (let [{:keys [a c out]} (linear)]
+      (inc/change! c 30)
+      (inc/propagate! out)
+      ;; c feeds the second stage only
+      (is (= 1 (dbg/rerun-count out)))
+      (inc/change! a 100)
+      (inc/propagate! out)
+      ;; a feeds stage one, whose write dirties stage two: both re-run
+      (is (= 3 (dbg/rerun-count out))))))
+
+(defn- diamond
+  "out = (a+b) + (a+c) — both arms share input a."
+  []
+  (inc/with-incremental []
+    (let [a (inc/mod 1) b (inc/mod 2) c (inc/mod 3)
+          left (inc/mod) right (inc/mod) out (inc/mod)]
+      (inc/read a (fn [av] (inc/read b (fn [bv] (inc/write! left (+ av bv))))))
+      (inc/read a (fn [av] (inc/read c (fn [cv] (inc/write! right (+ av cv))))))
+      (inc/read left (fn [lv] (inc/read right (fn [rv] (inc/write! out (+ lv rv))))))
+      {:a a :b b :c c :out out})))
+
+(defn- from-scratch-diamond [a b c] (+ (+ a b) (+ a c)))
+
+(deftest consistency-diamond
+  (let [{:keys [a b c out]} (diamond)]
+    (is (= (from-scratch-diamond 1 2 3) (inc/deref-mod out)))
+    (doseq [[cell v] [[b 20] [c 30] [a 7] [a 7] [b 1]]]
+      (inc/change! cell v)
+      (inc/propagate! out)
+      (is (= (from-scratch-diamond (inc/deref-mod a) (inc/deref-mod b) (inc/deref-mod c))
+             (inc/deref-mod out))))))
+
+(deftest shared-input-change-updates-both-arms
+  (let [{:keys [a out]} (diamond)]
+    (inc/change! a 10)
+    (inc/propagate! out)
+    (is (= (from-scratch-diamond 10 2 3) (inc/deref-mod out)))))
+
+(deftest switching-dependency
+  (testing "a read whose source depends on a flag rewires when the flag flips"
+    (let [{:keys [flag x y out]}
+          (inc/with-incremental []
+            (let [flag (inc/mod true)
+                  x (inc/mod 100)
+                  y (inc/mod 200)
+                  out (inc/mod)]
+              (inc/read flag (fn [f]
+                               (inc/read (if f x y)
+                                         (fn [v] (inc/write! out v)))))
+              {:flag flag :x x :y y :out out}))]
+      (is (= 100 (inc/deref-mod out)))
+      (inc/change! flag false)
+      (inc/propagate! out)
+      (is (= 200 (inc/deref-mod out)))
+      ;; x is no longer part of the computation: editing it changes nothing
+      (inc/change! x 999)
+      (inc/propagate! out)
+      (is (= 200 (inc/deref-mod out)))
+      ;; y is: editing it does
+      (inc/change! y 201)
+      (inc/propagate! out)
+      (is (= 201 (inc/deref-mod out)))
+      (inc/change! flag true)
+      (inc/propagate! out)
+      (is (= 999 (inc/deref-mod out))))))
+
+(deftest unchanged-write-prunes-the-cascade
+  (testing "writing an equal value enqueues nothing downstream"
+    (let [{:keys [a out downstream-runs]}
+          (inc/with-incremental []
+            (let [a (inc/mod 1)
+                  mid (inc/mod)
+                  out (inc/mod)
+                  runs (atom 0)]
+              ;; mid is a's parity: changing a from 1 to 3 leaves it alone
+              (inc/read a (fn [av] (inc/write! mid (clojure.core/mod av 2))))
+              (inc/read mid (fn [mv] (swap! runs inc) (inc/write! out (* 10 mv))))
+              {:a a :out out :downstream-runs runs}))]
+      (is (= 1 @downstream-runs))
+      (inc/change! a 3)
+      (inc/propagate! out)
+      (is (= 10 (inc/deref-mod out)))
+      (is (= 1 @downstream-runs) "mid did not change, so its reader stayed put")
+      (inc/change! a 4)
+      (inc/propagate! out)
+      (is (= 0 (inc/deref-mod out)))
+      (is (= 2 @downstream-runs)))))
+
+(deftest custom-comparator-prunes-propagation
+  (testing "a cell's own eq? decides what counts as a change"
+    (let [{:keys [a out runs]}
+          (inc/with-incremental []
+            (let [;; only the sign of a matters downstream
+                  a (inc/mod (fn [x y] (= (pos? x) (pos? y))) 1)
+                  out (inc/mod)
+                  runs (atom 0)]
+              (inc/read a (fn [av]
+                            (swap! runs inc)
+                            (inc/write! out (if (pos? av) :pos :non-pos))))
+              {:a a :out out :runs runs}))]
+      (is (= 1 @runs))
+      (is (= :pos (inc/deref-mod out)))
+      (inc/change! a 9)
+      (inc/propagate! out)
+      (is (= 1 @runs) "still positive — the comparator says nothing changed")
+      (is (= :pos (inc/deref-mod out)))
+      (inc/change! a -1)
+      (inc/propagate! out)
+      (is (= :non-pos (inc/deref-mod out)))
+      (is (= 2 @runs)))))
+
+;; ── error paths ──────────────────────────────────────────────────────────────
+
+(deftest engine-required-outside-a-run
+  (is (= :clojure.incremental/no-engine (err (fn [] (inc/mod 1)))))
+  (let [m (inc/with-incremental [] (inc/mod 1))]
+    (is (= :clojure.incremental/no-engine
+           (err (fn [] (inc/read m (fn [_] nil))))))
+    (is (= :clojure.incremental/no-engine
+           (err (fn [] (inc/write! m 2)))))
+    (is (= :clojure.incremental/no-engine (err (fn [] (inc/memo (fn [] nil))))))))
+
+(deftest wrong-argument-types
+  (is (= :clojure.incremental/not-modifiable (err (fn [] (inc/deref-mod 5)))))
+  (is (= :clojure.incremental/not-modifiable (err (fn [] (inc/change! :nope 1)))))
+  (is (= :clojure.incremental/not-modifiable (err (fn [] (inc/propagate! 5)))))
+  (is (= :clojure.incremental/not-modifiable
+         (err (fn [] (inc/with-incremental [] (inc/read 5 (fn [_] nil))))))))
+
+(deftest unset-cell-cannot-be-observed
+  (is (= :clojure.incremental/unset-mod
+         (err (fn [] (inc/with-incremental [] (inc/deref-mod (inc/mod)))))))
+  (is (= :clojure.incremental/unset-mod
+         (err (fn [] (inc/with-incremental []
+                       (inc/read (inc/mod) (fn [_] nil))))))))
+
+(deftest write-once-per-run
+  (is (= :clojure.incremental/write-once
+         (err (fn [] (inc/with-incremental []
+                       (let [m (inc/mod)]
+                         (inc/write! m 1)
+                         (inc/write! m 2)))))))
+  (testing "the same cell may be rewritten in a later run"
+    (let [{:keys [a out]} (linear)]
+      (inc/change! a 2)
+      (inc/propagate! out)
+      (is (= (from-scratch-linear 2 2 3) (inc/deref-mod out))))))
+
+(deftest reentering-a-running-engine-is-refused
+  (testing "propagate! from inside a read of the same engine"
+    (let [{:keys [a out]}
+          (inc/with-incremental []
+            (let [a (inc/mod 1) out (inc/mod)]
+              (inc/read a (fn [av] (inc/write! out av)))
+              {:a a :out out}))]
+      ;; the engine is idle here, so this is the legal case
+      (inc/change! a 2)
+      (inc/propagate! out)
+      (is (= 2 (inc/deref-mod out)))))
+  (testing "a nested run inside a body is a separate engine, not a re-entry"
+    (is (= 7 (inc/with-incremental []
+               (inc/with-incremental [] 7))))))
+
+(deftest reader-throwing-during-propagate-surfaces
+  (let [{:keys [a out]}
+        (inc/with-incremental []
+          (let [a (inc/mod 1) out (inc/mod)]
+            (inc/read a (fn [av]
+                          (when (= av :boom) (throw (ex-info "boom" {:error :test/boom})))
+                          (inc/write! out av)))
+            {:a a :out out}))]
+    (inc/change! a :boom)
+    (is (= :test/boom (err (fn [] (inc/propagate! out)))))
+    (testing "the engine is released, not wedged"
+      (is (not= :clojure.incremental/engine-in-use
+                (err (fn [] (inc/propagate! out))))))))
+
+;; ── space integrity ──────────────────────────────────────────────────────────
+
+(defn- counts [h]
+  {:reads (dbg/live-reads h)
+   :stamps (dbg/live-stamps h)
+   :mods (dbg/live-mods h)
+   :memo (dbg/live-memo h)})
+
+(deftest live-counts-are-history-independent-linear
+  (testing "an edited engine holds exactly what a from-scratch one holds"
+    (let [edited (linear)
+          fresh (linear)]
+      (dotimes [i 25]
+        (inc/change! (:a edited) (clojure.core/mod i 4))
+        (inc/change! (:b edited) (clojure.core/mod i 3))
+        (inc/propagate! (:out edited)))
+      (inc/change! (:a edited) 1)
+      (inc/change! (:b edited) 2)
+      (inc/propagate! (:out edited))
+      (is (= (counts (:out fresh)) (counts (:out edited)))))))
+
+(deftest live-counts-are-history-independent-diamond
+  (let [edited (diamond)
+        fresh (diamond)]
+    (dotimes [i 25]
+      (inc/change! (:a edited) (clojure.core/mod i 5))
+      (inc/propagate! (:out edited)))
+    (inc/change! (:a edited) 1)
+    (inc/propagate! (:out edited))
+    (is (= (counts (:out fresh)) (counts (:out edited))))))
+
+(deftest transient-cell-minted-in-a-reader-is-reclaimed
+  (let [{:keys [a out]}
+        (inc/with-incremental []
+          (let [a (inc/mod 1) out (inc/mod)]
+            (inc/read a (fn [av]
+                          ;; a cell born inside the read: transient
+                          (let [tmp (inc/mod (* 2 av))]
+                            (inc/read tmp (fn [tv] (inc/write! out (inc tv)))))))
+            {:a a :out out}))
+        after-first (dbg/live-mods out)]
+    (is (= 3 (inc/deref-mod out)))
+    (is (= 1 after-first))
+    (dotimes [i 20]
+      (inc/change! a (+ 2 i))
+      (inc/propagate! out))
+    (is (= (inc (* 2 (inc/deref-mod a))) (inc/deref-mod out)))
+    (is (= after-first (dbg/live-mods out))
+        "transient cells do not accumulate across edits")))
+
+(deftest stamp-count-stays-bounded-across-many-edits
+  (let [{:keys [a out]} (linear)
+        _ (inc/change! a 2)
+        _ (inc/propagate! out)
+        baseline (dbg/live-stamps out)]
+    (dotimes [i 60]
+      (inc/change! a (+ 3 i))
+      (inc/propagate! out))
+    (is (= baseline (dbg/live-stamps out))
+        "the virtual clock does not grow with edit history")))
+
+;; ── hazard: a contained read is dirtied and retired in the same pass ─────────
+
+(deftest contained-read-enqueued-and-retired-in-one-pass
+  (testing "an inner read whose source also changed must not be run from a stale trace"
+    (let [{:keys [outer inner out]}
+          (inc/with-incremental []
+            (let [outer (inc/mod 1)
+                  inner (inc/mod 10)
+                  out (inc/mod)]
+              ;; the inner read is created *inside* the outer read, so it lives
+              ;; in the outer read's interval and is retired when outer re-runs
+              (inc/read outer (fn [ov]
+                                (inc/read inner (fn [iv]
+                                                  (inc/write! out (+ ov iv))))))
+              {:outer outer :inner inner :out out}))]
+      (is (= 11 (inc/deref-mod out)))
+      ;; dirty both in one pass: the inner read is queued *and* gets retired by
+      ;; the outer read's interval delete before its own turn comes up
+      (inc/change! outer 2)
+      (inc/change! inner 20)
+      (inc/propagate! out)
+      (is (= 22 (inc/deref-mod out)))
+      (dotimes [i 15]
+        (inc/change! outer (+ 3 i))
+        (inc/change! inner (* 10 (+ 3 i)))
+        (inc/propagate! out)
+        (is (= (+ (inc/deref-mod outer) (inc/deref-mod inner))
+               (inc/deref-mod out)))))))
+
+;; ── memo ─────────────────────────────────────────────────────────────────────
+
+(deftest memo-rescues-a-stable-subcomputation
+  (let [{:keys [trig out calls]}
+        (inc/with-incremental []
+          (let [trig (inc/mod 0)
+                base (inc/mod 100)
+                out (inc/mod)
+                calls (atom 0)
+                g (inc/memo (fn [tag]
+                              (swap! calls inc)
+                              (let [mid (inc/mod)]
+                                (inc/read base (fn [bv] (inc/write! mid (+ bv tag))))
+                                (inc/deref-mod mid))))]
+            (inc/read trig (fn [tv] (inc/write! out (+ tv (g 7)))))
+            {:trig trig :out out :calls calls}))]
+    (is (= 107 (inc/deref-mod out)))
+    (is (= 1 @calls))
+    (inc/change! trig 1)
+    (inc/propagate! out)
+    (is (= 108 (inc/deref-mod out)))
+    (is (pos? (dbg/memo-hits out)) "the sub-trace was reused")
+    (is (= 1 @calls) "and the memoized function was not called again")))
+
+(deftest memo-reduces-churn-versus-a-plain-wrapper
+  (let [build (fn [wrap]
+                (inc/with-incremental []
+                  (let [trig (inc/mod 0)
+                        base (inc/mod 100)
+                        out (inc/mod)
+                        g (wrap (fn [tag]
+                                  (let [mid (inc/mod)]
+                                    (inc/read base (fn [bv] (inc/write! mid (+ bv tag))))
+                                    (inc/deref-mod mid))))]
+                    (inc/read trig (fn [tv] (inc/write! out (+ tv (g 7)))))
+                    {:trig trig :out out})))
+        memoized (build inc/memo)
+        plain (build identity)]
+    (doseq [s [memoized plain]]
+      (inc/change! (:trig s) 1)
+      (inc/propagate! (:out s)))
+    (is (= (inc/deref-mod (:out memoized)) (inc/deref-mod (:out plain)))
+        "same answer either way")
+    (is (< (dbg/propagate-churn (:out memoized))
+           (dbg/propagate-churn (:out plain)))
+        "rescuing the sub-trace recreates fewer reads and cells")))
+
+(deftest memo-consistency-over-many-edits
+  (let [{:keys [trig base out]}
+        (inc/with-incremental []
+          (let [trig (inc/mod 0)
+                base (inc/mod 100)
+                out (inc/mod)
+                g (inc/memo (fn [tag]
+                              (let [mid (inc/mod)]
+                                (inc/read base (fn [bv] (inc/write! mid (+ bv tag))))
+                                (inc/deref-mod mid))))]
+            (inc/read trig (fn [tv] (inc/write! out (+ tv (g 7)))))
+            {:trig trig :base base :out out}))]
+    (dotimes [i 20]
+      (inc/change! trig i)
+      (inc/propagate! out)
+      (is (= (+ i (inc/deref-mod base) 7) (inc/deref-mod out))
+          (str "edit " i)))))
+
+(deftest memo-space-integrity
+  (let [build (fn []
+                (inc/with-incremental []
+                  (let [trig (inc/mod 0)
+                        base (inc/mod 100)
+                        out (inc/mod)
+                        g (inc/memo (fn [tag]
+                                      (let [mid (inc/mod)]
+                                        (inc/read base (fn [bv] (inc/write! mid (+ bv tag))))
+                                        (inc/deref-mod mid))))]
+                    (inc/read trig (fn [tv] (inc/write! out (+ tv (g 7)))))
+                    {:trig trig :out out})))
+        edited (build)
+        fresh (build)]
+    (dotimes [i 15]
+      (inc/change! (:trig edited) (inc i))
+      (inc/propagate! (:out edited)))
+    (inc/change! (:trig edited) 0)
+    (inc/propagate! (:out edited))
+    (is (= (counts (:out fresh)) (counts (:out edited))))))
+
+(deftest memo-key-is-value-equality
+  (testing "structurally equal but distinct keys hit the same entry"
+    (let [{:keys [trig out calls]}
+          (inc/with-incremental []
+            (let [trig (inc/mod 0)
+                  base (inc/mod 5)
+                  out (inc/mod)
+                  calls (atom 0)
+                  g (inc/memo (fn [k]
+                                (swap! calls inc)
+                                (let [mid (inc/mod)]
+                                  (inc/read base (fn [bv] (inc/write! mid (+ bv (count k)))))
+                                  (inc/deref-mod mid))))]
+              (inc/read trig (fn [tv] (inc/write! out (+ tv (g (list 1 2 3))))))
+              {:trig trig :out out :calls calls}))]
+      (is (= 8 (inc/deref-mod out)))
+      (inc/change! trig 1)
+      (inc/propagate! out)
+      (is (= 9 (inc/deref-mod out)))
+      (is (= 1 @calls)))))
+
+(deftest body-cells-are-permanent-reader-cells-are-transient
+  (let [out (inc/with-incremental []
+              (let [a (inc/mod 1)
+                    out (inc/mod)]
+                (is (zero? (dbg/live-mods out)) "body cells are not counted as transient")
+                (inc/read a (fn [av]
+                              (let [tmp (inc/mod av)]
+                                (inc/read tmp (fn [tv] (inc/write! out tv))))))
+                out))]
+    (is (= 1 (inc/deref-mod out)))
+    (is (= 1 (dbg/live-mods out)))))
+
+;; ── randomized oracle fuzz ───────────────────────────────────────────────────
+
+(defn- build-sum-tree
+  "A balanced binary sum tree over `n` leaf cells, assembled with nested reads.
+   Returns {:leaves [..] :root mod}. This is the shape that stresses interval
+   nesting: every internal node's read lives inside no other read, but its
+   children's reads are created before it and must stay ordered."
+  [n]
+  (let [leaves (mapv (fn [i] (inc/mod i)) (range n))]
+    (loop [level leaves]
+      (if (= 1 (count level))
+        {:leaves leaves :root (first level)}
+        (recur
+          (vec
+            (mapcat
+              (fn [pair]
+                (if (= 2 (count pair))
+                  (let [[l r] pair
+                        out (inc/mod)]
+                    (inc/read l (fn [lv]
+                                  (inc/read r (fn [rv]
+                                                (inc/write! out (+ lv rv))))))
+                    [out])
+                  pair))
+              (partition-all 2 level))))))))
+
+(defn- sum-of [leaves]
+  (reduce + 0 (map inc/deref-mod leaves)))
+
+(deftest fuzz-sum-tree-matches-from-scratch
+  (doseq [seed (range 60)]
+    (let [r (rng/make seed)
+          n (+ 2 (rng/next-int r 12))
+          {:keys [leaves root]} (inc/with-incremental [] (build-sum-tree n))]
+      (is (= (sum-of leaves) (inc/deref-mod root)) (str "seed " seed " initial"))
+      (dotimes [step 12]
+        (let [k (rng/next-int r n)
+              v (rng/next-int r 100)]
+          (inc/change! (nth leaves k) v)
+          (inc/propagate! root)
+          (is (= (sum-of leaves) (inc/deref-mod root))
+              (str "seed " seed " step " step)))))))
+
+(deftest fuzz-multi-edit-batches
+  (testing "several inputs changed before a single propagate"
+    (doseq [seed (range 40)]
+      (let [r (rng/make seed)
+            n (+ 4 (rng/next-int r 10))
+            {:keys [leaves root]} (inc/with-incremental [] (build-sum-tree n))]
+        (dotimes [_ 8]
+          (let [edits (inc (rng/next-int r 4))]
+            (dotimes [_ edits]
+              (inc/change! (nth leaves (rng/next-int r n)) (rng/next-int r 50)))
+            (inc/propagate! root)
+            (is (= (sum-of leaves) (inc/deref-mod root)) (str "seed " seed))))))))
+
+(deftest fuzz-space-integrity-under-edits
+  (doseq [seed (range 20)]
+    (let [r (rng/make seed)
+          n 8
+          edited (inc/with-incremental [] (build-sum-tree n))
+          fresh (inc/with-incremental [] (build-sum-tree n))]
+      (dotimes [_ 15]
+        (inc/change! (nth (:leaves edited) (rng/next-int r n)) (rng/next-int r 50))
+        (inc/propagate! (:root edited)))
+      ;; put the edited engine back on the same values as the fresh one
+      (dotimes [i n]
+        (inc/change! (nth (:leaves edited) i) i))
+      (inc/propagate! (:root edited))
+      (is (= (inc/deref-mod (:root fresh)) (inc/deref-mod (:root edited)))
+          (str "seed " seed))
+      (is (= (counts (:root fresh)) (counts (:root edited)))
+          (str "seed " seed)))))

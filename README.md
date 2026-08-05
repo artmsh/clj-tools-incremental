@@ -1,0 +1,167 @@
+# clojure.incremental
+
+Self-adjusting computation for Clojure: build a computation once out of
+modifiable cells, edit its inputs, and have only the parts that actually depend
+on the edit re-execute.
+
+Runs unmodified on **JVM Clojure**, **Babashka**, and **clz**.
+No dependencies beyond `clojure.core`.
+
+```clojure
+(require '[clojure.incremental :as inc])
+
+(def state
+  (inc/with-incremental []
+    (let [x   (inc/mod 1)
+          y   (inc/mod 2)
+          out (inc/mod)]
+      (inc/read x (fn [xv]
+                    (inc/read y (fn [yv]
+                                  (inc/write! out (+ xv yv))))))
+      {:x x :y y :out out})))
+
+(inc/deref-mod (:out state))      ;=> 3
+
+(inc/change! (:x state) 10)
+(inc/propagate! (:out state))
+(inc/deref-mod (:out state))      ;=> 12
+```
+
+The second result costs one re-execution of the inner read, not a recomputation
+of the whole graph. That is the point: propagation cost scales with the size of
+the change, not the size of the computation.
+
+## The model
+
+Write-once modifiables plus eager, priority-queue-driven change propagation —
+Acar's self-adjusting computation (CMU-CS-05-129; Acar, Blelloch & Harper,
+*Adaptive Functional Programming*, POPL'02).
+
+- **`read` registers a dependence and runs its continuation immediately.** The
+  continuation ends by writing its destination cell. A modifiable's contents
+  escape only through a `write!`, which is what keeps the dependence graph
+  honest — read a cell with `deref-mod` inside a continuation and the
+  dependence goes unrecorded, silently ending incrementality.
+- **A write that changes nothing enqueues nothing.** Equality is `=`, or the
+  cell's own comparator if it was given one. This pruning is what stops a
+  cascade at the first cell whose value did not actually move.
+- **`propagate!` re-executes exactly the affected reads, in execution order**,
+  splicing fresh sub-traces in place of the obsolete ones. Execution order
+  comes from a virtual clock, and the re-execution queue is keyed on it —
+  running reads out of order would let a downstream read see a stale upstream
+  value.
+- **`memo` reuses a recorded sub-trace** instead of re-running its function
+  when a memoized call recurs with the same arguments inside a re-executing
+  read.
+
+## API
+
+| | |
+|---|---|
+| `(with-incremental [] & body)` | Run `body` in a fresh engine; returns its value. Cells it returns stay usable afterwards. |
+| `(mod)` / `(mod v)` / `(mod eq? v)` | Create a cell: unwritten, written, or written with a custom conservative comparator. |
+| `(read m k)` | Register a dependence of `k` on `m` and run `k` on `m`'s value. Returns nil. |
+| `(write! m v)` | Write `v` into `m`. Once per cell per run. |
+| `(deref-mod m)` | `m`'s value, recording **no** dependence. For inspection from outside a read. |
+| `(change! m v)` | Edit an input between propagations. |
+| `(propagate! h)` | Bring the computation up to date. `h` is any cell of it. |
+| `(memo f)` | Wrap a self-adjusting function for sub-trace reuse. |
+| `(mod? x)` | Is `x` a modifiable? |
+
+`clojure.incremental.debug` exposes the engine's accounting — `rerun-count`,
+`propagate-churn`, `memo-hits`, `live-reads`, `live-stamps`, `live-mods`,
+`live-memo`. It is **not** stable API: depend on relationships between those
+numbers (an edited engine's live counts equal a fresh one's; the memoized
+variant churns less than the plain one), never on absolute values.
+
+Errors carry a stable programmatic identity in their `ex-data`. Match on
+`(:error (ex-data e))`, not on the message:
+
+`:clojure.incremental/no-engine`, `/not-modifiable`, `/unset-mod`,
+`/write-once`, `/engine-in-use`.
+
+## Things that will bite you
+
+**Destination cells must be created with 0-arg `(mod)`.** `(mod v)` records a
+write in the current run, so a `write!` to that same cell during the same run
+is a second write and throws `:clojure.incremental/write-once`. Write-once is
+enforced per run: after a `propagate!` begins a new run, the cell is writable
+again.
+
+**A conservatively-equal write is a total no-op** — the new value is discarded,
+the old one stays, and no write is recorded. So a `write!` following a no-op
+write does not trip write-once.
+
+**`read` needs a value.** Reading a cell that has never been written throws
+`:clojure.incremental/unset-mod`; dependence edges only exist on cells that
+already hold something.
+
+**Nest reads shallowly.** `read` runs its continuation inside the caller's
+stack frame, so an N-deep chain of nested reads is an N-deep stack. Fold wide
+inputs with a balanced combiner tree (O(log N) deep), not a linear chain —
+`clz` in particular has a stack ceiling around 75 nested continuation frames.
+
+**A run is single-threaded.** The ambient engine is a dynamic var, so an engine
+may be created on one thread and edited from another later, but two operations
+must never overlap on one engine. `future` conveys dynamic bindings read-only
+into a new thread on all three runtimes, which makes an accidental overlap easy
+to write; attempting one throws `:clojure.incremental/engine-in-use` rather
+than silently corrupting the trace.
+
+**`memo` is not `memoize`.** It serves a hit only while re-executing a read
+during propagation, and a hit returns the value the function returned last time
+without re-running it. That is sound only for a function whose result depends
+on its arguments alone and which writes only into cells it mints itself. Two
+identical calls in one initial run both miss.
+
+**A reader that throws during `propagate!` poisons the engine.** The exception
+surfaces, but the remaining queue is discarded and the dependence graph is left
+inconsistent. Rebuild rather than continue.
+
+## Running the tests
+
+```
+script/test-all.sh          # all three runtimes
+clj -M:test                 # JVM Clojure
+bb test                     # Babashka
+clz -L src -L test test test/
+```
+
+The suite is one source, three hosts — no per-runtime shims. It carries the
+consistency oracles from the reference implementation's Zig suite: every
+incremental result is checked against a from-scratch recomputation (linear
+chain, diamond, shared input, switching dependency, randomized multi-edit
+batches over sum trees), plus O(change) re-run counts, space-integrity equality
+against a freshly built engine, the contained-read-retired-in-the-same-pass
+hazard, and the memo acceptance criteria.
+
+## Implementation notes
+
+`clojure.incremental.order-maint` is the virtual clock: a Bender-2002
+single-level order-maintenance structure, so comparing two points in execution
+order is an integer compare while inserting between two adjacent points stays
+O(1) amortized.
+
+`clojure.incremental.heap` is the dirty queue: an indexed binary min-heap keyed
+on clock position. The index is what lets a retired read be pulled out of the
+middle of the queue. That matters for more than tidiness — the reference
+implementation instead leaves retired reads in the queue to be skipped on pop,
+which forces a full re-heapify whenever the clock renumbers its tags, because a
+retired stamp's tag is frozen while every live tag moves. Holding only live
+stamps removes the hazard rather than guarding it: renumbering rewrites tags in
+list order, so it never changes the relative order of the items in the queue.
+
+Nodes are atoms holding maps. Atoms compare and hash by identity on all three
+runtimes, which is what makes a node usable as a map key and what stops `=`
+from recursing forever through the graph's reference cycles.
+
+This is a port of clz's native engine (`src/runtime/incremental.zig`), not a
+translation of it. Two deliberate divergences follow from having a garbage
+collector: there are no free-lists, pooling, or deferred reclamation — what
+survives is the *liveness accounting* those served, since history-independent
+space is a correctness property the oracles check — and a key comparison that
+throws propagates rather than degrading to a cache miss.
+
+## License
+
+Apache License 2.0.

@@ -1,4 +1,4 @@
-(ns clojure.incremental.order-maint
+(ns corevector.incremental.order-maint
   "The virtual clock: a Bender-2002 single-level order-maintenance structure.
 
    A doubly-linked list whose nodes carry an integer `tag` that totally orders

@@ -1,12 +1,12 @@
-(ns clojure.incremental-test
+(ns corevector.incremental-test
   "Behavioural suite for the SAC engine. Every consistency oracle here has the
    same shape as its counterpart in the native engine's Zig suite: run the
    computation incrementally, then run the same computation from scratch, and
    require the two to agree."
-  (:require [clojure.incremental :as inc]
-            [clojure.incremental.debug :as dbg]
-            [clojure.incremental.order-maint :as om]
-            [clojure.incremental.rng :as rng]
+  (:require [corevector.incremental :as inc]
+            [corevector.incremental.debug :as dbg]
+            [corevector.incremental.order-maint :as om]
+            [corevector.incremental.rng :as rng]
             [clojure.test :refer [deftest is testing]]))
 
 (defn- err
@@ -186,30 +186,30 @@
 ;; ── error paths ──────────────────────────────────────────────────────────────
 
 (deftest engine-required-outside-a-run
-  (is (= :clojure.incremental/no-engine (err (fn [] (inc/mod 1)))))
+  (is (= :corevector.incremental/no-engine (err (fn [] (inc/mod 1)))))
   (let [m (inc/with-incremental [] (inc/mod 1))]
-    (is (= :clojure.incremental/no-engine
+    (is (= :corevector.incremental/no-engine
            (err (fn [] (inc/read m (fn [_] nil))))))
-    (is (= :clojure.incremental/no-engine
+    (is (= :corevector.incremental/no-engine
            (err (fn [] (inc/write! m 2)))))
-    (is (= :clojure.incremental/no-engine (err (fn [] (inc/memo (fn [] nil))))))))
+    (is (= :corevector.incremental/no-engine (err (fn [] (inc/memo (fn [] nil))))))))
 
 (deftest wrong-argument-types
-  (is (= :clojure.incremental/not-modifiable (err (fn [] (inc/deref-mod 5)))))
-  (is (= :clojure.incremental/not-modifiable (err (fn [] (inc/change! :nope 1)))))
-  (is (= :clojure.incremental/not-modifiable (err (fn [] (inc/propagate! 5)))))
-  (is (= :clojure.incremental/not-modifiable
+  (is (= :corevector.incremental/not-modifiable (err (fn [] (inc/deref-mod 5)))))
+  (is (= :corevector.incremental/not-modifiable (err (fn [] (inc/change! :nope 1)))))
+  (is (= :corevector.incremental/not-modifiable (err (fn [] (inc/propagate! 5)))))
+  (is (= :corevector.incremental/not-modifiable
          (err (fn [] (inc/with-incremental [] (inc/read 5 (fn [_] nil))))))))
 
 (deftest unset-cell-cannot-be-observed
-  (is (= :clojure.incremental/unset-mod
+  (is (= :corevector.incremental/unset-mod
          (err (fn [] (inc/with-incremental [] (inc/deref-mod (inc/mod)))))))
-  (is (= :clojure.incremental/unset-mod
+  (is (= :corevector.incremental/unset-mod
          (err (fn [] (inc/with-incremental []
                        (inc/read (inc/mod) (fn [_] nil))))))))
 
 (deftest write-once-per-run
-  (is (= :clojure.incremental/write-once
+  (is (= :corevector.incremental/write-once
          (err (fn [] (inc/with-incremental []
                        (let [m (inc/mod)]
                          (inc/write! m 1)
@@ -246,7 +246,7 @@
                           (binding [inc/*engine* nil]
                             (err (fn [] (inc/propagate! out)))))
                   out))]
-      (is (= :clojure.incremental/engine-in-use @captured))
+      (is (= :corevector.incremental/engine-in-use @captured))
       (is (= 1 (inc/deref-mod out)) "and the run itself completed"))))
 
 (deftest mod-predicate-does-not-force-its-argument
@@ -256,7 +256,7 @@
       (is (not (inc/mod? d)))
       (is (false? @forced) "the delay was not realized"))
     (is (not (inc/mod? (promise))) "and a promise did not block")
-    (is (not (inc/mod? (atom {:clojure.incremental/type :modifiable}))))))
+    (is (not (inc/mod? (atom {:corevector.incremental/type :modifiable}))))))
 
 (deftest reader-throwing-during-propagate-surfaces
   (let [{:keys [a out]}
@@ -269,7 +269,7 @@
     (inc/change! a :boom)
     (is (= :test/boom (err (fn [] (inc/propagate! out)))))
     (testing "the engine is released, not wedged"
-      (is (not= :clojure.incremental/engine-in-use
+      (is (not= :corevector.incremental/engine-in-use
                 (err (fn [] (inc/propagate! out))))))))
 
 ;; ── space integrity ──────────────────────────────────────────────────────────

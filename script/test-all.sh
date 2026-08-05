@@ -20,9 +20,9 @@ echo "── clz ─────────────────────
 # subcommand discovers deftests. Output is captured to keep the summary
 # readable, so the `|| fail=1` is what carries the exit status past `set -e` —
 # without it a failing run aborts the script before it can report.
-clz_out=$(clz -L src -L test test test/clojure/incremental_test.clj \
-                                 test/clojure/incremental/heap_test.clj \
-                                 test/clojure/incremental/order_maint_test.clj 2>&1) || fail=1
+clz_out=$(clz -L src -L test test test/corevector/incremental_test.clj \
+                                 test/corevector/incremental/heap_test.clj \
+                                 test/corevector/incremental/order_maint_test.clj 2>&1) || fail=1
 echo "$clz_out" | tail -4
 # Belt and braces, since an exit code is one bit and easy to lose. The leading
 # space matters: without it "10 failures, 0 errors" contains the pattern and a

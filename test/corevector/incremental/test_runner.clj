@@ -1,16 +1,16 @@
-(ns clojure.incremental.test-runner
+(ns corevector.incremental.test-runner
   "Entry point for `clj -M:test` and `bb test`. clz runs the same files through
    its own `clz test` runner, so there are no per-runtime test shims — one
    source, three hosts."
   (:require [clojure.test :as t]
-            clojure.incremental-test
-            clojure.incremental.heap-test
-            clojure.incremental.order-maint-test))
+            corevector.incremental-test
+            corevector.incremental.heap-test
+            corevector.incremental.order-maint-test))
 
 (def suites
-  ['clojure.incremental.heap-test
-   'clojure.incremental.order-maint-test
-   'clojure.incremental-test])
+  ['corevector.incremental.heap-test
+   'corevector.incremental.order-maint-test
+   'corevector.incremental-test])
 
 (defn -main [& _]
   (let [{:keys [fail error]} (apply t/run-tests suites)]

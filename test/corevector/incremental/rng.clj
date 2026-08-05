@@ -1,4 +1,4 @@
-(ns clojure.incremental.rng
+(ns corevector.incremental.rng
   "Deterministic, portable LCG. `rand-int` is unseedable on all three target
    runtimes, and seeded reproducibility is what makes the fuzz oracles useful,
    so the suite carries its own generator.

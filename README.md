@@ -1,4 +1,4 @@
-# clojure.incremental
+# corevector.incremental
 
 Self-adjusting computation for Clojure: build a computation once out of
 modifiable cells, edit its inputs, and have only the parts that actually depend
@@ -8,7 +8,7 @@ Runs unmodified on **JVM Clojure**, **Babashka**, and **clz**.
 No dependencies beyond `clojure.core`.
 
 ```clojure
-(require '[clojure.incremental :as inc])
+(require '[corevector.incremental :as inc])
 
 (def state
   (inc/with-incremental []
@@ -68,7 +68,7 @@ Acar's self-adjusting computation (CMU-CS-05-129; Acar, Blelloch & Harper,
 | `(memo f)` | Wrap a self-adjusting function for sub-trace reuse. |
 | `(mod? x)` | Is `x` a modifiable? |
 
-`clojure.incremental.debug` exposes the engine's accounting — `rerun-count`,
+`corevector.incremental.debug` exposes the engine's accounting — `rerun-count`,
 `propagate-churn`, `memo-hits`, `live-reads`, `live-stamps`, `live-mods`,
 `live-memo`. It is **not** stable API: depend on relationships between those
 numbers (an edited engine's live counts equal a fresh one's; the memoized
@@ -77,7 +77,7 @@ variant churns less than the plain one), never on absolute values.
 Errors carry a stable programmatic identity in their `ex-data`. Match on
 `(:error (ex-data e))`, not on the message:
 
-`:clojure.incremental/no-engine`, `/not-modifiable`, `/unset-mod`,
+`:corevector.incremental/no-engine`, `/not-modifiable`, `/unset-mod`,
 `/write-once`, `/engine-in-use`. One more, `/interval-invariant`, reports an
 internal-consistency failure rather than a misuse — if you ever see it, it is a
 bug in this library.
@@ -86,7 +86,7 @@ bug in this library.
 
 **Destination cells must be created with 0-arg `(mod)`.** `(mod v)` records a
 write in the current run, so a `write!` to that same cell during the same run
-is a second write and throws `:clojure.incremental/write-once`. Write-once is
+is a second write and throws `:corevector.incremental/write-once`. Write-once is
 enforced per run: after a `propagate!` begins a new run, the cell is writable
 again.
 
@@ -95,7 +95,7 @@ the old one stays, and no write is recorded. So a `write!` following a no-op
 write does not trip write-once.
 
 **`read` needs a value.** Reading a cell that has never been written throws
-`:clojure.incremental/unset-mod`; dependence edges only exist on cells that
+`:corevector.incremental/unset-mod`; dependence edges only exist on cells that
 already hold something.
 
 **Nest reads shallowly.** `read` runs its continuation inside the caller's
@@ -107,7 +107,7 @@ inputs with a balanced combiner tree (O(log N) deep), not a linear chain —
 may be created on one thread and edited from another later, but two operations
 must never overlap on one engine. Nesting on one thread of control is fine —
 a body may `change!` and `propagate!` the graph it is still building. What
-throws `:clojure.incremental/engine-in-use` is an operation arriving from
+throws `:corevector.incremental/engine-in-use` is an operation arriving from
 outside the running one, which is the shape that corrupts a trace. `future`
 conveys dynamic bindings read-only into a new thread on all three runtimes, so
 the guard cannot catch every overlap it might create; it catches the ones
@@ -147,12 +147,12 @@ hazard, and the memo acceptance criteria.
 
 ## Implementation notes
 
-`clojure.incremental.order-maint` is the virtual clock: a Bender-2002
+`corevector.incremental.order-maint` is the virtual clock: a Bender-2002
 single-level order-maintenance structure, so comparing two points in execution
 order is an integer compare while inserting between two adjacent points stays
 O(1) amortized.
 
-`clojure.incremental.heap` is the dirty queue: an indexed binary min-heap keyed
+`corevector.incremental.heap` is the dirty queue: an indexed binary min-heap keyed
 on clock position. The index is what lets a retired read be pulled out of the
 middle of the queue. That matters for more than tidiness — the reference
 implementation instead leaves retired reads in the queue to be skipped on pop,

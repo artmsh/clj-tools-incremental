@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Test on every supported runtime
+    # Host runner: clj, bb and clz all come from the runner's PATH
+    # (/opt/homebrew/bin and ~/.local/bin). There is no container image that
+    # carries all three, and clz has no published one at all.
+    runs-on: mac
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show runtime versions
+        run: |
+          clj -Sdescribe | head -3
+          bb --version
+          clz --version
+
+      # One step, because script/test-all.sh is also what a developer runs
+      # locally — CI green must mean the same thing as a local green. It runs
+      # all three legs even when one fails, so a single log shows every
+      # runtime's result rather than only the first to break.
+      - name: Suite on JVM Clojure, Babashka and clz
+        run: ./script/test-all.sh

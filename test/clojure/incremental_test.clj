@@ -510,6 +510,48 @@
 (defn- sum-of [leaves]
   (reduce + 0 (map inc/deref-mod leaves)))
 
+(deftest edit-reruns-one-leaf-and-its-path-to-the-root
+  (testing "the shape a real consumer builds: per-item work, folded log-deep"
+    ;; This is how clz.parsing.derivative-incremental assembles a file: one
+    ;; cell per form, each parsed by its own read, folded up a balanced
+    ;; combiner tree. The property that makes it worth doing is that editing
+    ;; one form reparses that form only.
+    (let [n 8
+          work (atom {})
+          {:keys [leaves root]}
+          (inc/with-incremental []
+            (let [srcs (mapv (fn [i] (inc/mod i)) (range n))
+                  ;; one "parse" per source, into its own destination
+                  parsed (mapv (fn [s]
+                                 (let [dest (inc/mod)]
+                                   (inc/read s (fn [v]
+                                                 (swap! work update v (fnil inc 0))
+                                                 (inc/write! dest (* 100 v))))
+                                   dest))
+                               srcs)]
+              (loop [level parsed]
+                (if (= 1 (count level))
+                  {:leaves srcs :root (first level)}
+                  (recur
+                    (vec (mapcat (fn [pair]
+                                   (if (= 2 (count pair))
+                                     (let [[l r] pair
+                                           out (inc/mod)]
+                                       (inc/read l (fn [lv]
+                                                     (inc/read r (fn [rv]
+                                                                   (inc/write! out (+ lv rv))))))
+                                       [out])
+                                     pair))
+                                 (partition-all 2 level))))))))
+          total (fn [] (reduce + 0 (map (fn [m] (* 100 (inc/deref-mod m))) leaves)))]
+      (is (= (total) (inc/deref-mod root)))
+      (reset! work {})
+      (inc/change! (nth leaves 3) 99)
+      (inc/propagate! root)
+      (is (= (total) (inc/deref-mod root)))
+      (is (= {99 1} @work)
+          "exactly one leaf re-parsed, and only the edited one"))))
+
 (deftest fuzz-sum-tree-matches-from-scratch
   (doseq [seed (range 60)]
     (let [r (rng/make seed)

@@ -6,7 +6,9 @@ cd "$(dirname "$0")/.."
 fail=0
 
 echo "── JVM Clojure ─────────────────────────────────────────────"
-clj -M:test || fail=1
+# `clojure`, not `clj`: the latter wraps the former in rlwrap, which aborts
+# with "My terminal reports width=0" when there is no TTY — i.e. under CI.
+clojure -M:test || fail=1
 
 echo
 echo "── Babashka ────────────────────────────────────────────────"

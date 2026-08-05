@@ -19,7 +19,7 @@ jobs:
 
       - name: Show runtime versions
         run: |
-          clj -Sdescribe | head -3
+          clojure -Sdescribe | head -3
           bb --version
           clz --version
 

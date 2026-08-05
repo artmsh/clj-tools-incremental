@@ -131,7 +131,8 @@ inconsistent. Rebuild rather than continue.
 
 ```
 script/test-all.sh          # all three runtimes
-clj -M:test                 # JVM Clojure
+clojure -M:test             # JVM Clojure (`clj` needs a TTY — its rlwrap
+                            #  wrapper aborts under CI)
 bb test                     # Babashka
 clz -L src -L test test test/
 ```

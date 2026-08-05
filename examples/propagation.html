@@ -1,0 +1,648 @@
+<title>How a change finds its own order — corevector.incremental</title>
+
+<style>
+  :root {
+    --paper: #eef0f3;
+    --paper-raised: #e1e5ea;
+    --ink: #1c2126;
+    --dim: #5b6570;
+    --line: #c3cad1;
+    --accent: #dd8b1f;
+    --accent-ink: #93591a;
+    --accent-wash: rgba(221, 139, 31, 0.14);
+    --good: #3c6e4f;
+
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #14171b;
+      --paper-raised: #1c2126;
+      --ink: #e8ebee;
+      --dim: #99a3ad;
+      --line: #333c45;
+      --accent: #f0a83f;
+      --accent-ink: #f0a83f;
+      --accent-wash: rgba(240, 168, 63, 0.16);
+      --good: #6fbf8b;
+    }
+  }
+  :root[data-theme="dark"] {
+    --paper: #14171b;
+    --paper-raised: #1c2126;
+    --ink: #e8ebee;
+    --dim: #99a3ad;
+    --line: #333c45;
+    --accent: #f0a83f;
+    --accent-ink: #f0a83f;
+    --accent-wash: rgba(240, 168, 63, 0.16);
+    --good: #6fbf8b;
+  }
+  :root[data-theme="light"] {
+    --paper: #eef0f3;
+    --paper-raised: #e1e5ea;
+    --ink: #1c2126;
+    --dim: #5b6570;
+    --line: #c3cad1;
+    --accent: #dd8b1f;
+    --accent-ink: #93591a;
+    --accent-wash: rgba(221, 139, 31, 0.14);
+    --good: #3c6e4f;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  main {
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 4rem 1.5rem 6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 3.4rem;
+  }
+
+  a { color: var(--accent-ink); }
+
+  /* ── masthead ─────────────────────────────────────────────────────────── */
+
+  .masthead { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent-ink);
+  }
+
+  h1 {
+    font-family: var(--serif);
+    font-size: clamp(1.9rem, 4vw, 2.5rem);
+    font-weight: 600;
+    line-height: 1.18;
+    margin: 0;
+    text-wrap: balance;
+  }
+
+  .dek {
+    font-size: 1.05rem;
+    color: var(--dim);
+    max-width: 62ch;
+    text-wrap: pretty;
+  }
+
+  /* ── prose ────────────────────────────────────────────────────────────── */
+
+  section.prose { display: flex; flex-direction: column; gap: 1rem; }
+  section.prose p { margin: 0; max-width: 68ch; }
+  code, .mono { font-family: var(--mono); font-size: 0.92em; }
+
+  pre {
+    background: var(--paper-raised);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 1rem 1.2rem;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 0.86rem;
+    line-height: 1.6;
+    margin: 0;
+  }
+  pre .k { color: var(--accent-ink); }
+  pre .c { color: var(--dim); }
+
+  /* ── interactive figure ───────────────────────────────────────────────── */
+
+  .interactive { display: flex; flex-direction: column; gap: 1.1rem; }
+
+  h2 {
+    font-family: var(--serif);
+    font-size: 1.28rem;
+    font-weight: 600;
+    margin: 0;
+    text-wrap: balance;
+  }
+
+  .stage {
+    background: var(--paper-raised);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 0.7rem 0.7rem 0.9rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.8rem;
+  }
+
+  .scene-wrap { overflow-x: auto; }
+  .scene-wrap svg { display: block; width: 100%; height: auto; min-width: 620px; }
+
+  .caption-bar {
+    min-height: 3.2rem;
+    display: flex;
+    align-items: center;
+    padding: 0 0.3rem;
+  }
+  .caption-bar p {
+    margin: 0;
+    font-size: 0.92rem;
+    color: var(--ink);
+    max-width: 68ch;
+  }
+
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    flex-wrap: wrap;
+    padding: 0 0.3rem;
+  }
+
+  .transport { display: flex; align-items: center; gap: 0.4rem; }
+
+  button.step-btn {
+    font-family: var(--mono);
+    font-size: 0.95rem;
+    background: var(--paper);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    width: 2.1rem;
+    height: 2.1rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  button.step-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-ink); }
+  button.step-btn:disabled { opacity: 0.35; cursor: default; }
+
+  .dots { display: flex; gap: 0.4rem; }
+  .dot {
+    width: 0.55rem; height: 0.55rem; border-radius: 50%;
+    background: var(--line);
+    border: none; padding: 0; cursor: pointer;
+  }
+  .dot[aria-current="true"] { background: var(--accent); width: 1.3rem; border-radius: 0.3rem; }
+
+  .rerun-stat {
+    margin-left: auto;
+    font-family: var(--mono);
+    font-size: 0.82rem;
+    color: var(--dim);
+    display: flex;
+    gap: 0.4rem;
+    align-items: baseline;
+  }
+  .rerun-stat b { font-size: 1rem; color: var(--ink); transition: color 0.3s ease; }
+  .rerun-stat b.flash { color: var(--accent-ink); }
+
+  .play-btn {
+    font-family: var(--mono);
+    font-size: 0.82rem;
+    background: none;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 0.3rem 0.7rem;
+    color: var(--dim);
+    cursor: pointer;
+  }
+  .play-btn:hover { border-color: var(--accent); color: var(--accent-ink); }
+
+  /* svg type */
+  svg text { fill: var(--ink); font-family: var(--sans); }
+  svg text.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  svg text.dim { fill: var(--dim); }
+  svg text.label-caps { font-size: 8.5px; letter-spacing: 0.06em; text-transform: uppercase; fill: var(--dim); }
+
+  /* morphing bits */
+  .bar {
+    transition: fill 0.35s ease, stroke 0.35s ease;
+    transform-box: fill-box;
+  }
+  .bar.neutral.outer { fill: var(--paper); stroke: var(--ink); stroke-width: 1.3px; }
+  .bar.neutral.inner { fill: var(--paper); stroke: var(--dim); stroke-width: 1.3px; }
+  .bar.queued { fill: var(--accent-wash); stroke: var(--accent); stroke-width: 1.8px; stroke-dasharray: 4 3; }
+  .bar.rerun { fill: var(--accent-wash); stroke: var(--accent); stroke-width: 1.8px; stroke-dasharray: 0; }
+  .bar-label { font-size: 10.5px; transition: fill 0.35s ease; transform-box: fill-box; }
+  .bar.queued + .bar-label, .bar.rerun + .bar-label { fill: var(--accent-ink); }
+
+  .cell-chip rect { transition: stroke 0.35s ease; }
+  .cell-chip.hot rect { stroke: var(--accent); stroke-width: 1.8px; }
+  .cell-chip rect { stroke: var(--line); stroke-width: 1.3px; fill: var(--paper); }
+
+  .value { transform-box: fill-box; transform-origin: 50% 50%; }
+  .value.hot { fill: var(--accent-ink); }
+  .value.flash { animation: valpulse 0.5s ease; }
+  @keyframes valpulse {
+    0% { transform: scale(1.28); }
+    55% { transform: scale(0.95); }
+    100% { transform: scale(1); }
+  }
+
+  .queue-box { transition: opacity 0.3s ease, transform 0.3s ease; opacity: 0; transform: translateY(-6px); }
+  .queue-box.show { opacity: 1; transform: translateY(0); }
+
+  .legend-swatch { transform-box: fill-box; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .bar, .bar-label, .cell-chip rect, .value, .queue-box, .rerun-stat b { transition: none !important; animation: none !important; }
+  }
+
+  /* ── callout ──────────────────────────────────────────────────────────── */
+
+  .callout {
+    background: var(--paper-raised);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    border-radius: 8px;
+    padding: 1.3rem 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+  }
+  .callout h3 { font-family: var(--serif); font-size: 1.05rem; margin: 0; }
+  .callout p { margin: 0; max-width: 66ch; }
+
+  .stat-row { display: flex; gap: 1.4rem; flex-wrap: wrap; margin-top: 0.3rem; }
+  .stat { display: flex; flex-direction: column; gap: 0.15rem; }
+  .stat .n { font-family: var(--mono); font-size: 1.15rem; font-weight: 600; }
+  .stat .l { font-size: 0.76rem; color: var(--dim); text-transform: uppercase; letter-spacing: 0.05em; }
+
+  /* ── footer ───────────────────────────────────────────────────────────── */
+
+  footer {
+    border-top: 1px solid var(--line);
+    padding-top: 1.6rem;
+    font-size: 0.82rem;
+    color: var(--dim);
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  footer .refs { font-family: var(--mono); display: flex; flex-direction: column; gap: 0.2rem; }
+
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+
+<main>
+
+  <header class="masthead">
+    <div class="eyebrow">corevector.incremental · propagate!</div>
+    <h1>A change finds its own order</h1>
+    <p class="dek">
+      <code>propagate!</code> never sorts the reads it re-runs, and never
+      walks the dependency graph to figure out what comes first. It just
+      keeps popping the smallest key off a heap. Step through the trace below
+      to see why that's enough.
+    </p>
+  </header>
+
+  <section class="prose">
+    <p>
+      The computation is <code>corevector.incremental_test/linear</code> —
+      one of the suite's own consistency oracles, reproduced verbatim:
+    </p>
+    <pre><code>(<span class="k">let</span> [a (inc/mod 1) b (inc/mod 2) c (inc/mod 3)
+      mid (inc/mod) out (inc/mod)]
+  (inc/read a (<span class="k">fn</span> [av]
+                (inc/read b (<span class="k">fn</span> [bv]
+                              (inc/write! mid (* 2 (+ av bv)))))))
+  (inc/read mid (<span class="k">fn</span> [mv]
+                  (inc/read c (<span class="k">fn</span> [cv]
+                                (inc/write! out (+ mv cv)))))))
+<span class="c">;; out = ((a + b) * 2) + c</span></code></pre>
+    <p>
+      Stage 1 reads <code>a</code> then <code>b</code>, writes
+      <code>mid</code>. Stage 2 reads <code>mid</code> then <code>c</code>,
+      writes <code>out</code>. Every <code>read</code> brackets a private
+      interval on the virtual clock — the sorted structure — and the ticks
+      below carry illustrative tag values, not the real (much larger) ones
+      Bender's bisection assigns.
+    </p>
+  </section>
+
+  <section class="interactive" id="scene-section">
+    <h2>Six moments, one clock</h2>
+    <div class="stage">
+      <div class="scene-wrap">
+        <svg id="scene" viewBox="0 0 1000 340" role="img" aria-label="Interactive trace of two edits propagating through the clock and dirty queue. Use the controls below to step through it.">
+          <defs>
+            <marker id="sc-arrow" markerWidth="7" markerHeight="7" refX="5" refY="2.5" orient="auto">
+              <polygon points="0,0 6,2.5 0,5" style="fill:var(--dim)"></polygon>
+            </marker>
+          </defs>
+
+          <!-- cell chips -->
+          <g class="cell-chip" id="cell-a">
+            <rect x="60" y="20" width="80" height="38" rx="6"></rect>
+            <text x="100" y="34" text-anchor="middle" class="label-caps">cell a</text>
+            <text x="100" y="51" text-anchor="middle" class="mono value" id="val-a" style="font-size:12px">1</text>
+          </g>
+          <g class="cell-chip" id="cell-b">
+            <rect x="150" y="20" width="80" height="38" rx="6"></rect>
+            <text x="190" y="34" text-anchor="middle" class="label-caps">cell b</text>
+            <text x="190" y="51" text-anchor="middle" class="mono" style="font-size:12px">2</text>
+          </g>
+          <g class="cell-chip" id="cell-c">
+            <rect x="605" y="20" width="90" height="38" rx="6"></rect>
+            <text x="650" y="34" text-anchor="middle" class="label-caps">cell c</text>
+            <text x="650" y="51" text-anchor="middle" class="mono value" id="val-c" style="font-size:12px">3</text>
+          </g>
+
+          <!-- queue -->
+          <g class="queue-box" id="queue-box">
+            <rect x="820" y="16" width="150" height="52" rx="7" style="fill:var(--paper);stroke:var(--accent);stroke-width:1.5;stroke-dasharray:4 3"></rect>
+            <text x="895" y="32" text-anchor="middle" class="label-caps">dirty queue</text>
+            <text x="895" y="50" text-anchor="middle" class="mono" id="queue-label" style="font-size:11px;fill:var(--accent-ink)">—</text>
+            <text x="895" y="63" text-anchor="middle" style="font-size:8.5px;fill:var(--dim)" id="queue-note"></text>
+          </g>
+
+          <!-- connectors: cell -> read start -->
+          <line x1="100" y1="58" x2="100" y2="106" stroke="var(--dim)" stroke-width="1" marker-end="url(#sc-arrow)"></line>
+          <line x1="190" y1="58" x2="190" y2="106" stroke="var(--dim)" stroke-width="1" marker-end="url(#sc-arrow)"></line>
+          <line x1="650" y1="58" x2="650" y2="106" stroke="var(--dim)" stroke-width="1" marker-end="url(#sc-arrow)"></line>
+
+          <!-- tape -->
+          <line x1="60" y1="110" x2="940" y2="110" stroke="var(--line)" stroke-width="2"></line>
+          <text x="470" y="114" text-anchor="middle" class="dim" style="font-size:13px">⋯</text>
+
+          <g class="mono dim" style="font-size:10px">
+            <circle cx="100" cy="110" r="4" style="fill:var(--paper-raised);stroke:var(--ink);stroke-width:1.5"></circle>
+            <text x="100" y="90" text-anchor="middle" class="mono dim">sA</text>
+            <text x="100" y="132" text-anchor="middle" class="mono dim">8</text>
+            <circle cx="190" cy="110" r="4" style="fill:var(--paper-raised);stroke:var(--ink);stroke-width:1.5"></circle>
+            <text x="190" y="90" text-anchor="middle" class="mono dim">sB</text>
+            <text x="190" y="132" text-anchor="middle" class="mono dim">12</text>
+            <circle cx="280" cy="110" r="4" style="fill:var(--paper-raised);stroke:var(--ink);stroke-width:1.5"></circle>
+            <text x="280" y="90" text-anchor="middle" class="mono dim">eB</text>
+            <text x="280" y="132" text-anchor="middle" class="mono dim">16</text>
+            <circle cx="370" cy="110" r="4" style="fill:var(--paper-raised);stroke:var(--ink);stroke-width:1.5"></circle>
+            <text x="370" y="90" text-anchor="middle" class="mono dim">eA</text>
+            <text x="370" y="132" text-anchor="middle" class="mono dim">20</text>
+            <circle cx="560" cy="110" r="4" style="fill:var(--paper-raised);stroke:var(--ink);stroke-width:1.5"></circle>
+            <text x="560" y="90" text-anchor="middle" class="mono dim">sM</text>
+            <text x="560" y="132" text-anchor="middle" class="mono dim">40</text>
+            <circle cx="650" cy="110" r="4" style="fill:var(--paper-raised);stroke:var(--ink);stroke-width:1.5"></circle>
+            <text x="650" y="90" text-anchor="middle" class="mono dim">sC</text>
+            <text x="650" y="132" text-anchor="middle" class="mono dim">44</text>
+            <circle cx="740" cy="110" r="4" style="fill:var(--paper-raised);stroke:var(--ink);stroke-width:1.5"></circle>
+            <text x="740" y="90" text-anchor="middle" class="mono dim">eC</text>
+            <text x="740" y="132" text-anchor="middle" class="mono dim">48</text>
+            <circle cx="830" cy="110" r="4" style="fill:var(--paper-raised);stroke:var(--ink);stroke-width:1.5"></circle>
+            <text x="830" y="90" text-anchor="middle" class="mono dim">eM</text>
+            <text x="830" y="132" text-anchor="middle" class="mono dim">52</text>
+          </g>
+
+          <!-- bars -->
+          <rect id="bar-outerA" class="bar outer neutral" x="100" y="150" width="270" height="24" rx="4"></rect>
+          <text x="235" y="166" text-anchor="middle" class="bar-label">read a</text>
+          <rect id="bar-innerB" class="bar inner neutral" x="190" y="184" width="90" height="24" rx="4"></rect>
+          <text x="235" y="200" text-anchor="middle" class="bar-label" style="font-size:9.5px">b → mid</text>
+
+          <rect id="bar-outerM" class="bar outer neutral" x="560" y="150" width="270" height="24" rx="4"></rect>
+          <text x="695" y="166" text-anchor="middle" class="bar-label">read mid</text>
+          <rect id="bar-innerC" class="bar inner neutral" x="650" y="184" width="90" height="24" rx="4"></rect>
+          <text x="695" y="200" text-anchor="middle" class="bar-label" style="font-size:9.5px">c → out</text>
+
+          <!-- results -->
+          <line x1="235" y1="208" x2="235" y2="238" stroke="var(--dim)" stroke-width="1" marker-end="url(#sc-arrow)"></line>
+          <rect x="190" y="240" width="90" height="32" rx="5" style="fill:var(--paper);stroke:var(--line)"></rect>
+          <text x="235" y="252" text-anchor="middle" class="label-caps">mid</text>
+          <text x="235" y="267" text-anchor="middle" class="mono value" id="val-mid" style="font-size:13px">6</text>
+
+          <line x1="695" y1="208" x2="695" y2="238" stroke="var(--dim)" stroke-width="1" marker-end="url(#sc-arrow)"></line>
+          <rect x="650" y="240" width="90" height="32" rx="5" style="fill:var(--paper);stroke:var(--line)"></rect>
+          <text x="695" y="252" text-anchor="middle" class="label-caps">out</text>
+          <text x="695" y="267" text-anchor="middle" class="mono value" id="val-out" style="font-size:13px">9</text>
+
+          <!-- legend -->
+          <rect class="legend-swatch" x="60" y="300" width="16" height="16" rx="3" style="fill:var(--accent-wash);stroke:var(--accent);stroke-width:1.8;stroke-dasharray:3 2"></rect>
+          <text x="82" y="312" style="font-size:10.5px" class="dim">queued — enqueued, not yet run</text>
+          <rect class="legend-swatch" x="320" y="300" width="16" height="16" rx="3" style="fill:var(--accent-wash);stroke:var(--accent);stroke-width:1.8"></rect>
+          <text x="342" y="312" style="font-size:10.5px" class="dim">rerun — just re-executed</text>
+        </svg>
+      </div>
+
+      <div class="caption-bar"><p id="caption">Initial run.</p></div>
+
+      <div class="controls">
+        <div class="transport">
+          <button class="step-btn" id="prev-btn" aria-label="Previous step">‹</button>
+          <div class="dots" id="dots" role="tablist" aria-label="Trace steps"></div>
+          <button class="step-btn" id="next-btn" aria-label="Next step">›</button>
+        </div>
+        <button class="play-btn" id="play-btn" type="button">▶ play</button>
+        <div class="rerun-stat"><span>rerun-count</span><b id="rerun-val">0</b></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="callout">
+    <h3>Why a heap, and why keyed on the clock</h3>
+    <p>
+      A change can dirty an edge whose downstream write dirties a second edge
+      before the first is even finished re-running — steps 4 and 5 above are
+      exactly that. Nothing pre-computes a topological order; there's no
+      single moment where the full set of affected reads is known up front.
+      What has to happen instead is: whichever edges are discovered, however
+      late, must still run left-to-right in the order they originally
+      occupied on the clock — otherwise a downstream read could run against a
+      stale upstream value.
+    </p>
+    <p>
+      An order-maintenance tag makes "which of two reads comes first" an O(1)
+      integer compare, and stays that way as the clock is edited — Bender's
+      relabelling rewrites tags in list order, so it never reorders anything
+      a key is already holding. A min-heap keyed on that tag turns "run
+      everything dirty, in order" into "always pop the smallest key," and
+      lets new items join the queue mid-drain without disturbing the ones
+      already in it.
+    </p>
+    <div class="stat-row">
+      <div class="stat"><span class="n">O(1)</span><span class="l">tag compare</span></div>
+      <div class="stat"><span class="n">O(log n)</span><span class="l">heap push / pop</span></div>
+      <div class="stat"><span class="n">O(interval)</span><span class="l">retire per rerun</span></div>
+      <div class="stat"><span class="n">3</span><span class="l">total reruns, this trace</span></div>
+    </div>
+  </section>
+
+  <footer>
+    <span>Traced against the real engine, not simulated:</span>
+    <div class="refs">
+      <span>propagate-loop! — src/corevector/incremental.clj:567</span>
+      <span>rerun! — src/corevector/incremental.clj:547</span>
+      <span>retire-interval! — src/corevector/incremental.clj:489</span>
+      <span>update-cell! (the enqueue-on-change rule) — src/corevector/incremental.clj:182</span>
+      <span>order-maintenance clock — src/corevector/incremental/order_maint.clj</span>
+      <span>indexed min-heap — src/corevector/incremental/heap.clj</span>
+      <span>linear / o-change-not-o-computation — test/corevector/incremental_test.clj:47</span>
+    </div>
+  </footer>
+
+</main>
+
+<script>
+(function () {
+  var REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  var STEPS = [
+    {
+      caption: "Initial run. a=1, b=2, c=3 → mid=6 → out=9. Nothing queued.",
+      a: { v: 1, hot: false }, c: { v: 3, hot: false },
+      mid: { v: 6, hot: false }, out: { v: 9, hot: false },
+      bars: { outerA: "neutral", innerB: "neutral", outerM: "neutral", innerC: "neutral" },
+      queue: null, rerun: 0
+    },
+    {
+      caption: "change! c 30 — c's only out-edge (the read of c) gets pushed, keyed on its start tag, 44.",
+      a: { v: 1, hot: false }, c: { v: 30, hot: true },
+      mid: { v: 6, hot: false }, out: { v: 9, hot: false },
+      bars: { outerA: "neutral", innerB: "neutral", outerM: "neutral", innerC: "queued" },
+      queue: { label: "c·read @44", note: "" }, rerun: 0
+    },
+    {
+      caption: "propagate! pops it. Nothing was nested inside that read's own interval, so there's nothing to retire — just rerun and write. out: 9 → 36.",
+      a: { v: 1, hot: false }, c: { v: 30, hot: false },
+      mid: { v: 6, hot: false }, out: { v: 36, hot: true },
+      bars: { outerA: "neutral", innerB: "neutral", outerM: "neutral", innerC: "rerun" },
+      queue: null, rerun: 1
+    },
+    {
+      caption: "change! a 100 — a's out-edge (read a, tag 8) gets pushed. Lower tag than anything left from the last edit.",
+      a: { v: 100, hot: true }, c: { v: 30, hot: false },
+      mid: { v: 6, hot: false }, out: { v: 36, hot: false },
+      bars: { outerA: "queued", innerB: "neutral", outerM: "neutral", innerC: "neutral" },
+      queue: { label: "a·read @8", note: "" }, rerun: 1
+    },
+    {
+      caption: "Popped, retired, rerun. The fresh run writes a different mid (6 → 204) — that write dirties mid's own out-edge, pushed at tag 40, discovered mid-pass.",
+      a: { v: 100, hot: false }, c: { v: 30, hot: false },
+      mid: { v: 204, hot: true }, out: { v: 36, hot: false },
+      bars: { outerA: "rerun", innerB: "rerun", outerM: "neutral", innerC: "neutral" },
+      queue: { label: "mid·read @40", note: "discovered mid-pass" }, rerun: 2
+    },
+    {
+      caption: "Queue pops again — the only item, and correctly next, because the clock fixed its position long before this pass began. c's own read gets rebuilt too, even though c never changed — it was nested inside. out: 36 → 234. Queue empty, done.",
+      a: { v: 100, hot: false }, c: { v: 30, hot: false },
+      mid: { v: 204, hot: false }, out: { v: 234, hot: true },
+      bars: { outerA: "neutral", innerB: "neutral", outerM: "rerun", innerC: "rerun" },
+      queue: null, rerun: 3
+    }
+  ];
+
+  var current = 0;
+  var prevQueueLabel = null;
+  var playTimer = null;
+
+  var $ = function (id) { return document.getElementById(id); };
+  var capEl = $("caption"), reEl = $("rerun-val"),
+      prevBtn = $("prev-btn"), nextBtn = $("next-btn"), playBtn = $("play-btn"),
+      dotsEl = $("dots"), qBox = $("queue-box"), qLabel = $("queue-label"), qNote = $("queue-note");
+
+  var valEls = { a: $("val-a"), c: $("val-c"), mid: $("val-mid"), out: $("val-out") };
+  var barEls = { outerA: $("bar-outerA"), innerB: $("bar-innerB"), outerM: $("bar-outerM"), innerC: $("bar-innerC") };
+  var chipA = $("cell-a"), chipC = $("cell-c");
+
+  for (var i = 0; i < STEPS.length; i++) {
+    var d = document.createElement("button");
+    d.className = "dot"; d.type = "button"; d.setAttribute("role", "tab");
+    d.setAttribute("aria-label", "Step " + (i + 1));
+    (function (idx) { d.addEventListener("click", function () { stop(); render(idx); }); })(i);
+    dotsEl.appendChild(d);
+  }
+
+  function setValue(key, state) {
+    var el = valEls[key];
+    var next = String(state.v);
+    if (el.textContent !== next) {
+      el.textContent = next;
+      if (!REDUCED) {
+        el.classList.remove("flash");
+        void el.offsetWidth;
+        el.classList.add("flash");
+      }
+    }
+    el.classList.toggle("hot", !!state.hot);
+  }
+
+  function setBar(key, stateName) {
+    var el = barEls[key];
+    el.classList.remove("neutral", "queued", "rerun");
+    el.classList.add(stateName);
+  }
+
+  function setQueue(q) {
+    if (!q) { qBox.classList.remove("show"); prevQueueLabel = null; return; }
+    var doSwap = qBox.classList.contains("show") && prevQueueLabel && prevQueueLabel !== q.label;
+    var apply = function () {
+      qLabel.textContent = q.label;
+      qNote.textContent = q.note || "";
+      qBox.classList.add("show");
+      prevQueueLabel = q.label;
+    };
+    if (doSwap && !REDUCED) {
+      qBox.classList.remove("show");
+      setTimeout(apply, 160);
+    } else {
+      apply();
+    }
+  }
+
+  function render(i) {
+    var s = STEPS[i];
+    current = i;
+    setValue("a", s.a); setValue("c", s.c);
+    setValue("mid", s.mid); setValue("out", s.out);
+    chipA.classList.toggle("hot", !!s.a.hot);
+    chipC.classList.toggle("hot", !!s.c.hot);
+    setBar("outerA", s.bars.outerA); setBar("innerB", s.bars.innerB);
+    setBar("outerM", s.bars.outerM); setBar("innerC", s.bars.innerC);
+    setQueue(s.queue);
+    if (reEl.textContent !== String(s.rerun)) {
+      reEl.textContent = s.rerun;
+      if (!REDUCED) { reEl.classList.remove("flash"); void reEl.offsetWidth; reEl.classList.add("flash"); }
+    }
+    capEl.textContent = s.caption;
+    prevBtn.disabled = i === 0;
+    nextBtn.disabled = i === STEPS.length - 1;
+    var dots = dotsEl.children;
+    for (var k = 0; k < dots.length; k++) {
+      dots[k].setAttribute("aria-current", k === i ? "true" : "false");
+    }
+  }
+
+  function stop() {
+    if (playTimer) { clearInterval(playTimer); playTimer = null; playBtn.textContent = "▶ play"; }
+  }
+
+  prevBtn.addEventListener("click", function () { stop(); if (current > 0) render(current - 1); });
+  nextBtn.addEventListener("click", function () { stop(); if (current < STEPS.length - 1) render(current + 1); });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "ArrowLeft") { stop(); if (current > 0) render(current - 1); }
+    if (e.key === "ArrowRight") { stop(); if (current < STEPS.length - 1) render(current + 1); }
+  });
+
+  playBtn.addEventListener("click", function () {
+    if (playTimer) { stop(); return; }
+    if (current === STEPS.length - 1) render(0);
+    playTimer = setInterval(function () {
+      if (current >= STEPS.length - 1) { stop(); return; }
+      render(current + 1);
+    }, 2200);
+    playBtn.textContent = "⏸ pause";
+  });
+
+  render(0);
+})();
+</script>

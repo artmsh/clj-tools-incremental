@@ -89,7 +89,8 @@ context-sensitive branching:
   automatic — `propagate-loop!` requires no changes.
 
 `:write-epoch` is still set by `update-cell!` on every `reset!`/`swap!` the
-same way it is on every `write!`/`mod`/`change!` call. This is harmless: the
+same way it is on every `write!`/`mod` call (and every `change!` call, though
+`change!` passes `stamp? false` — see below). This is harmless: the
 only reader of `:write-epoch` is `write!`'s own write-once gate, and `write!`
 is never reachable on a versioned cell (guarded, see API section) — so there
 is no interaction to reason about between the two write paths.
@@ -133,7 +134,9 @@ checking `(:error (ex-data e))`):
   rerun-count assertions.
 - No-op pruning: `reset!` to an equal value (by `=` or by a custom `eq?`)
   enqueues nothing downstream, though the clock stamp is still minted
-  unconditionally, exactly as it is for `write!`/`mod`/`change!` today.
+  unconditionally, exactly as it is for `write!`/`mod` today (`change!`
+  never stamps at all — it passes `stamp? false`, since it runs between
+  passes, not inside one).
 
 The file's "run incrementally, then from scratch, require the two to agree"
 consistency-oracle pattern (the `linear`-style helpers) does not apply to

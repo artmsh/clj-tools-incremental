@@ -67,9 +67,11 @@ issue sketch (which proposed dedicated `version-set`/`reader-set` fields).
 ## Mechanics
 
 `reset!` calls the existing `update-cell!` exactly as `write!` does today
-(`stamp? true`): same `eq-fn`/`=` pruning (a `reset!` to an unchanged value is
-a no-op — nothing enqueued, no clock stamp), same dirty-heap push of
-`:out-edges` on an actual change. `swap!` is `(reset! m (apply f (deref-mod m)
+(`stamp? true`): same eq-fn/`=` pruning as `write!` (a `reset!`/`swap!` to an
+unchanged value enqueues nothing downstream), though the clock stamp is still
+minted unconditionally on every call, exactly as it is for `write!`/`mod`/
+`change!` today. Same dirty-heap push of `:out-edges` on an actual change.
+`swap!` is `(reset! m (apply f (deref-mod m)
 args))` — the read of the current value does **not** go through `read` (no
 dependence is registered; this is an imperative peek, not a tracked read).
 
@@ -98,8 +100,10 @@ is no interaction to reason about between the two write paths.
 |---|---|
 | `:corevector.incremental/not-versioned` | `reset!`/`swap!` called on a non-versioned modifiable |
 | `:corevector.incremental/write-on-versioned` | `write!` called on a versioned modifiable |
-| `:corevector.incremental/not-modifiable` | (reused, via `as-mod`) `reset!`/`swap!`/`versioned?` on a non-modifiable |
+| `:corevector.incremental/not-modifiable` | (reused, via `as-mod`) `reset!`/`swap!` on a non-modifiable |
 | `:corevector.incremental/no-engine` | (reused, via `require-engine`) no active engine |
+
+`versioned?` never throws — like `mod?`, it is a total predicate: `(versioned? 5)` and `(versioned? nil)` both return `false` rather than raising `::not-modifiable`.
 
 No cycle-detection error kind — see locked decision 3.
 
@@ -128,7 +132,8 @@ checking `(:error (ex-data e))`):
   the same pass — assert via `dbg/rerun-count`, mirroring the file's existing
   rerun-count assertions.
 - No-op pruning: `reset!` to an equal value (by `=` or by a custom `eq?`)
-  enqueues nothing and advances no clock stamp.
+  enqueues nothing downstream, though the clock stamp is still minted
+  unconditionally, exactly as it is for `write!`/`mod`/`change!` today.
 
 The file's "run incrementally, then from scratch, require the two to agree"
 consistency-oracle pattern (the `linear`-style helpers) does not apply to

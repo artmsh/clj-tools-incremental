@@ -272,6 +272,48 @@
       (is (not= :corevector.incremental/engine-in-use
                 (err (fn [] (inc/propagate! out))))))))
 
+;; ── versioned modifiables ────────────────────────────────────────────────────
+
+(deftest versioned-mod-creation-and-predicate
+  (inc/with-incremental []
+    (let [v (inc/versioned-mod 100)]
+      (is (inc/versioned? v))
+      (is (inc/mod? v))
+      (is (= 100 (inc/deref-mod v)))
+      (is (not (inc/versioned? (inc/mod 1))))
+      (is (not (inc/versioned? 5))))))
+
+(deftest reset-allows-multiple-writes-per-run
+  (inc/with-incremental []
+    (let [v (inc/versioned-mod 1)]
+      (inc/reset! v 2)
+      (inc/reset! v 3)
+      (is (= 3 (inc/deref-mod v))))))
+
+(deftest swap-applies-fn-to-current-value
+  (inc/with-incremental []
+    (let [v (inc/versioned-mod 1)]
+      (inc/swap! v + 10)
+      (is (= 11 (inc/deref-mod v))))))
+
+(deftest reset-and-swap-require-a-versioned-modifiable
+  (is (= :corevector.incremental/not-versioned
+         (err (fn [] (inc/with-incremental [] (inc/reset! (inc/mod 1) 2))))))
+  (is (= :corevector.incremental/not-versioned
+         (err (fn [] (inc/with-incremental [] (inc/swap! (inc/mod 1) inc)))))))
+
+(deftest write-on-a-versioned-cell-throws
+  (is (= :corevector.incremental/write-on-versioned
+         (err (fn [] (inc/with-incremental [] (inc/write! (inc/versioned-mod 1) 2)))))))
+
+(deftest write-once-still-fires-for-non-versioned-cells
+  (testing "regression: the versioned guard does not weaken write!'s existing gate"
+    (is (= :corevector.incremental/write-once
+           (err (fn [] (inc/with-incremental []
+                         (let [m (inc/mod)]
+                           (inc/write! m 1)
+                           (inc/write! m 2)))))))))
+
 ;; ── space integrity ──────────────────────────────────────────────────────────
 
 (defn- counts [h]
@@ -688,3 +730,62 @@
           (str "seed " seed))
       (is (= (counts (:root fresh)) (counts (:root edited)))
           (str "seed " seed)))))
+
+;; ── versioned cells: cascade/pruning behaviour ──────────────────────────────
+
+(deftest versioned-reset-cascades-within-the-same-propagate-pass
+  (testing "a reset! inside a reader dirties its own dependents, drained in the same pass"
+    (let [{:keys [trig out]}
+          (inc/with-incremental []
+            (let [trig (inc/mod 0)
+                  v (inc/versioned-mod 100)
+                  out (inc/mod)]
+              (inc/read trig (fn [tv] (inc/reset! v (+ 100 tv))))
+              (inc/read v (fn [vv] (inc/write! out vv)))
+              {:trig trig :out out}))]
+      (is (= 100 (inc/deref-mod out)))
+      (is (zero? (dbg/rerun-count out)) "nothing has re-run yet")
+      (inc/change! trig 5)
+      (inc/propagate! out)
+      (is (= 105 (inc/deref-mod out))
+          "trig's reader reset! v, and v's own reader drained in the same pass")
+      (is (= 2 (dbg/rerun-count out))
+          "trig's reader plus v's reader, both re-run once"))))
+
+(deftest versioned-no-op-reset-prunes-the-cascade
+  (testing "reset! to an equal value enqueues nothing downstream"
+    (let [{:keys [trig out runs]}
+          (inc/with-incremental []
+            (let [trig (inc/mod 1)
+                  v (inc/versioned-mod 100)
+                  out (inc/mod)
+                  runs (atom 0)]
+              ;; odd trig resets v to 100 (its own initial value), even to 200
+              (inc/read trig (fn [tv] (inc/reset! v (if (odd? tv) 100 200))))
+              (inc/read v (fn [vv] (swap! runs inc) (inc/write! out vv)))
+              {:trig trig :out out :runs runs}))]
+      (is (= 1 @runs))
+      (inc/change! trig 3) ;; still odd — reset! writes the same value again
+      (inc/propagate! out)
+      (is (= 1 @runs) "v's reader did not re-run — the reset! was a no-op")
+      (is (= 1 (dbg/rerun-count out)) "only trig's own reader re-ran")
+      (is (= 100 (inc/deref-mod out))))))
+
+(deftest versioned-reset-outside-a-propagate-pass-waits-for-the-next-one
+  (testing "matches change!: a reset! not inside an active propagate! pass dirties
+           the cell but does not cascade until propagate! runs"
+    (let [{:keys [downstream out]}
+          (inc/with-incremental []
+            (let [v (inc/versioned-mod 1)
+                  out (inc/mod)
+                  downstream (atom 0)]
+              (inc/read v (fn [vv] (swap! downstream inc) (inc/write! out vv)))
+              ;; a top-level reset!, not from inside a reader — nothing is
+              ;; draining the dirty queue during the initial body
+              (inc/reset! v 2)
+              {:downstream downstream :out out}))]
+      (is (= 1 @downstream))
+      (is (= 1 (inc/deref-mod out)) "stale until the next propagate!")
+      (inc/propagate! out)
+      (is (= 2 @downstream))
+      (is (= 2 (inc/deref-mod out))))))

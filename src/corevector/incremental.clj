@@ -40,11 +40,13 @@
      re-execution queue is keyed on it.
    - `memo` reuses a recorded sub-trace instead of re-running its function when
      a memoized call recurs with the same arguments inside a re-executing read.
+   - `versioned-mod` opts a cell out of write-once: `reset!`/`swap!` may write
+     it any number of times per run, Clojure-atom-style.
 
    Concurrency: a run is single-threaded. The ambient engine is a dynamic var,
    so an engine can be created on one thread and edited from another later, but
    two operations must never overlap on one engine."
-  (:refer-clojure :exclude [mod read])
+  (:refer-clojure :exclude [mod read reset! swap!])
   (:require [corevector.incremental.heap :as heap]
             [corevector.incremental.order-maint :as om]))
 
@@ -81,7 +83,7 @@
   @(:state x))
 
 (defn- update-fields! [x f & args]
-  (apply swap! (:state x) f args)
+  (apply clojure.core/swap! (:state x) f args)
   nil)
 
 (defn mod?
@@ -180,8 +182,8 @@
     (= a b)))
 
 (defn- update-cell!
-  "The one cell-update path, shared by `mod` (with an initial value), `write!`
-   and `change!`.
+  "The one cell-update path, shared by `mod` (with an initial value),
+   `versioned-mod`, `write!`, `reset!` and `change!`.
 
    When the value changes, every read depending on the cell is enqueued and
    detached from the cell — dependents re-establish themselves when they
@@ -206,7 +208,7 @@
     (om/insert-after-current! (:clock (fields engine))))
   nil)
 
-(defn- mod-impl [eq-fn v write?]
+(defn- mod-impl [eq-fn v write? versioned-flag?]
   (let [engine (require-engine)
         transient? (pos? (:reader-depth (fields engine)))
         m (node :modifiable
@@ -216,7 +218,8 @@
                  :eq-fn eq-fn
                  :out-edges []
                  :engine engine
-                 :dead-candidate? false})]
+                 :dead-candidate? false
+                 :versioned? versioned-flag?})]
     ;; A body cell's initial write advances the clock. A transient cell defers
     ;; that advance to its birth stamp below, so exactly one stamp is minted
     ;; and it is the birth stamp.
@@ -244,9 +247,30 @@
    sub-computation is re-executed. A cell minted at the top level of the
    `with-incremental` body is permanent, so handles to it stay valid across
    propagations."
-  ([] (mod-impl nil nil false))
-  ([v] (mod-impl nil v true))
-  ([eq? v] (mod-impl eq? v true)))
+  ([] (mod-impl nil nil false false))
+  ([v] (mod-impl nil v true false))
+  ([eq? v] (mod-impl eq? v true false)))
+
+(defn versioned-mod
+  "Create a versioned modifiable in the current engine: an opt-in imperative
+   cell that can be written any number of times per run via `reset!`/`swap!`,
+   unlike a plain `mod` cell's write-once discipline. An initial value is
+   required — a versioned cell is never in the unset state a plain `(mod)`
+   can be.
+
+   `(versioned-mod v)` creates the cell with initial value `v`.
+   `(versioned-mod eq? v)` additionally installs `eq?` as the cell's
+   conservative comparator — the same role it plays for plain `mod`.
+
+   Only `reset!`/`swap!` may write a versioned cell afterwards; `write!`
+   throws `:corevector.incremental/write-on-versioned`."
+  ([v] (mod-impl nil v true true))
+  ([eq? v] (mod-impl eq? v true true)))
+
+(defn versioned?
+  "Is `x` a versioned modifiable — i.e. one created with `versioned-mod`?"
+  [x]
+  (and (mod? x) (:versioned? (fields x))))
 
 (defn deref-mod
   "`m`'s current value, recording no dependence. For inspection from outside a
@@ -260,16 +284,46 @@
 
 (defn write!
   "Write `v` into `m`, ending a changeable computation. Write-once is enforced
-   per run: writing the same cell twice within one (re-)execution throws."
+   per run: writing the same cell twice within one (re-)execution throws. `m`
+   must not be versioned — a versioned cell throws
+   `:corevector.incremental/write-on-versioned`; use `reset!`/`swap!` on it
+   instead."
   [m v]
   (let [engine (require-engine)
         m (as-mod m)
-        {:keys [written? write-epoch]} (fields m)]
+        {:keys [versioned? written? write-epoch]} (fields m)]
+    (when versioned?
+      (fail :corevector.incremental/write-on-versioned
+            "write! does not apply to a versioned modifiable — use reset!/swap!"))
     (when (and written? (= write-epoch (:epoch (fields engine))))
       (fail :corevector.incremental/write-once
             "modifiable already written in this run"))
     (update-cell! engine m v true)
     nil))
+
+(defn reset!
+  "Write `v` into the versioned modifiable `m`, any number of times per run.
+   Requires `m` was created with `versioned-mod`; throws
+   `:corevector.incremental/not-versioned` otherwise. Unlike `write!`, this
+   never trips write-once."
+  [m v]
+  (let [engine (require-engine)
+        m (as-mod m)]
+    (when-not (:versioned? (fields m))
+      (fail :corevector.incremental/not-versioned
+            "reset! requires a versioned modifiable — see versioned-mod"))
+    (update-cell! engine m v true)
+    nil))
+
+(defn swap!
+  "Apply `f` to `m`'s current value plus `args`, and `reset!` the result into
+   `m`. `m` must be a versioned modifiable."
+  [m f & args]
+  (let [m (as-mod m)]
+    (when-not (:versioned? (fields m))
+      (fail :corevector.incremental/not-versioned
+            "swap! requires a versioned modifiable — see versioned-mod"))
+    (reset! m (apply f (deref-mod m) args))))
 
 (defn change!
   "Edit an input cell from outside the computation, between propagations.

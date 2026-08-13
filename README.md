@@ -54,6 +54,48 @@ Acar's self-adjusting computation (CMU-CS-05-129; Acar, Blelloch & Harper,
   when a memoized call recurs with the same arguments inside a re-executing
   read.
 
+## Imperative versioned modifiables (opt-in)
+
+An escape hatch for algorithms that naturally mutate in place — sorting,
+graph traversal, simulation steps — where restructuring into pure
+single-write form is awkward or expensive. A cell created with
+`versioned-mod` may be written any number of times per run via `reset!`/
+`swap!`, Clojure-atom-style, instead of `mod`'s write-once discipline:
+
+```clojure
+(inc/with-incremental []
+  (let [some-input (inc/mod [1 2 3])
+        total (inc/versioned-mod 0)
+        out   (inc/mod)]
+    (inc/read some-input
+      (fn [xs]
+        (inc/reset! total 0)                        ; re-execution reset
+        (doseq [x xs] (inc/swap! total + x))
+        (inc/write! out (inc/deref-mod total))))
+    {:out out}))
+```
+
+A versioned cell survives re-execution — it is not reset between runs the
+way a fresh transient cell would be — so a reader that accumulates into one
+must reset it at the top of the reader, as above, or each re-execution piles
+its result on top of the last one's.
+
+`write!` refuses a versioned cell (`:corevector.incremental/write-on-versioned`)
+— `reset!`/`swap!` are its only write path. A `reset!`/`swap!` made from
+inside a reader during an active `propagate!` pass cascades to that cell's
+own dependents within the same pass, exactly like any other cell's dirty
+write; made from the initial `with-incremental` body, it waits for the next
+`propagate!`. There is no cycle detection — a `swap!` that re-triggers its
+own reader indefinitely hangs the pass, the same risk as a runaway function
+passed to a real atom's `swap!`.
+
+Each `reset!`/`swap!` made from the initial body (outside any reader) mints
+a permanently-live clock stamp, same as `write!` — a loop of in-body resets
+(e.g. driving simulation steps) grows the engine's live-stamp count by one
+per call and that space is not reclaimed. Resets made from inside a reader
+during `propagate!` do not have this cost: they are reclaimed along with the
+rest of that reader's interval on its next re-execution.
+
 ## API
 
 | | |
@@ -61,12 +103,16 @@ Acar's self-adjusting computation (CMU-CS-05-129; Acar, Blelloch & Harper,
 | `(with-incremental [] & body)` | Run `body` in a fresh engine; returns its value. Cells it returns stay usable afterwards. |
 | `(mod)` / `(mod v)` / `(mod eq? v)` | Create a cell: unwritten, written, or written with a custom conservative comparator. |
 | `(read m k)` | Register a dependence of `k` on `m` and run `k` on `m`'s value. Returns nil. |
-| `(write! m v)` | Write `v` into `m`. Once per cell per run. |
+| `(write! m v)` | Write `v` into `m`. Once per cell per run; refuses a versioned cell. |
 | `(deref-mod m)` | `m`'s value, recording **no** dependence. For inspection from outside a read. |
 | `(change! m v)` | Edit an input between propagations. |
 | `(propagate! h)` | Bring the computation up to date. `h` is any cell of it. |
 | `(memo f)` | Wrap a self-adjusting function for sub-trace reuse. |
 | `(mod? x)` | Is `x` a modifiable? |
+| `(versioned-mod v)` / `(versioned-mod eq? v)` | Create an opt-in versioned cell — written via `reset!`/`swap!` any number of times per run. |
+| `(versioned? x)` | Is `x` a versioned modifiable? |
+| `(reset! m v)` | Write `v` into a versioned `m`. Any number of times per run. |
+| `(swap! m f & args)` | `(reset! m (apply f (deref-mod m) args))`. |
 
 `corevector.incremental.debug` exposes the engine's accounting — `rerun-count`,
 `propagate-churn`, `memo-hits`, `live-reads`, `live-stamps`, `live-mods`,
@@ -78,9 +124,9 @@ Errors carry a stable programmatic identity in their `ex-data`. Match on
 `(:error (ex-data e))`, not on the message:
 
 `:corevector.incremental/no-engine`, `/not-modifiable`, `/unset-mod`,
-`/write-once`, `/engine-in-use`. One more, `/interval-invariant`, reports an
-internal-consistency failure rather than a misuse — if you ever see it, it is a
-bug in this library.
+`/write-once`, `/engine-in-use`, `/not-versioned`, `/write-on-versioned`. One
+more, `/interval-invariant`, reports an internal-consistency failure rather
+than a misuse — if you ever see it, it is a bug in this library.
 
 ## Things that will bite you
 

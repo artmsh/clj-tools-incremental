@@ -82,7 +82,7 @@
 ;; library did not document throwing is exactly the case worth catching in a
 ;; spec, not silently accepting as "some keyword or other".
 ;;
-;; The first five are misuse. `/interval-invariant` is different in kind: it
+;; The first seven are misuse. `/interval-invariant` is different in kind: it
 ;; reports an internal-consistency failure of the engine, i.e. a bug in the
 ;; library, and is unreachable by any documented misuse — it is in the set
 ;; because it is a value this library can genuinely put in an ex-data, not
@@ -93,6 +93,8 @@
     :corevector.incremental/unset-mod
     :corevector.incremental/write-once
     :corevector.incremental/engine-in-use
+    :corevector.incremental/not-versioned
+    :corevector.incremental/write-on-versioned
     :corevector.incremental/interval-invariant})
 
 (s/def ::inc/error ::inc/error-id)
@@ -128,6 +130,16 @@
                :eq+value  (s/cat :eq? ::inc/eq-fn :v any?))
   :ret ::inc/modifiable)
 
+;; Unlike `mod`, there is no 0-arity: a versioned cell is never unset.
+(s/fdef corevector.incremental/versioned-mod
+  :args (s/alt :value    (s/cat :v any?)
+               :eq+value (s/cat :eq? ::inc/eq-fn :v any?))
+  :ret ::inc/modifiable)
+
+(s/fdef corevector.incremental/versioned?
+  :args (s/cat :x any?)
+  :ret boolean?)
+
 ;; `:ret any?` is the honest contract, not a dodge: cells are value-agnostic and
 ;; `(mod nil)` is a legal written cell, so nil is a legal result too. Reading an
 ;; unwritten cell throws :unset-mod rather than returning a distinguishable
@@ -138,6 +150,14 @@
 
 (s/fdef corevector.incremental/write!
   :args (s/cat :m ::inc/modifiable :v any?)
+  :ret nil?)
+
+(s/fdef corevector.incremental/reset!
+  :args (s/cat :m ::inc/modifiable :v any?)
+  :ret nil?)
+
+(s/fdef corevector.incremental/swap!
+  :args (s/cat :m ::inc/modifiable :f ifn? :args (s/* any?))
   :ret nil?)
 
 (s/fdef corevector.incremental/change!

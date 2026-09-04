@@ -315,20 +315,24 @@
     </p>
     <pre><code>(<span class="k">let</span> [a (inc/mod 1) b (inc/mod 2) c (inc/mod 3)
       mid (inc/mod) out (inc/mod)]
-  (inc/read a (<span class="k">fn</span> [av]
-                (inc/read b (<span class="k">fn</span> [bv]
-                              (inc/write! mid (* 2 (+ av bv)))))))
-  (inc/read mid (<span class="k">fn</span> [mv]
-                  (inc/read c (<span class="k">fn</span> [cv]
-                                (inc/write! out (+ mv cv)))))))
+  (inc/read (<span class="k">fn</span> [av bv] (inc/write! mid (* 2 (+ av bv)))) a b)
+  (inc/read (<span class="k">fn</span> [mv cv] (inc/write! out (+ mv cv))) mid c))
 <span class="c">;; out = ((a + b) * 2) + c</span></code></pre>
     <p>
       Stage 1 reads <code>a</code> then <code>b</code>, writes
       <code>mid</code>. Stage 2 reads <code>mid</code> then <code>c</code>,
-      writes <code>out</code>. Every <code>read</code> brackets a private
-      interval on the virtual clock — the sorted structure — and the ticks
-      below carry illustrative tag values, not the real (much larger) ones
-      Bender's bisection assigns.
+      writes <code>out</code>.
+    </p>
+    <p>
+      Naming two modifiables in one <code>read</code> is not a new kind of
+      node — it <em>is</em> the nested chain it replaces, built for you: one
+      dependence edge and one interval per modifiable, nested left to right.
+      That is why the picture below still shows the read of <code>b</code>
+      sitting <em>inside</em> the read of <code>a</code>. Every
+      <code>read</code>, outer or inner, brackets a private interval on the
+      virtual clock — the sorted structure — and the ticks below carry
+      illustrative tag values, not the real (much larger) ones Bender's
+      bisection assigns.
     </p>
   </section>
 

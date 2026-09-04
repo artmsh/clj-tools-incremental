@@ -15,9 +15,7 @@ No dependencies beyond `clojure.core`.
     (let [x   (inc/mod 1)
           y   (inc/mod 2)
           out (inc/mod)]
-      (inc/read x (fn [xv]
-                    (inc/read y (fn [yv]
-                                  (inc/write! out (+ xv yv))))))
+      (inc/read (fn [xv yv] (inc/write! out (+ xv yv))) x y)
       {:x x :y y :out out})))
 
 (inc/deref-mod (:out state))      ;=> 3
@@ -27,7 +25,10 @@ No dependencies beyond `clojure.core`.
 (inc/deref-mod (:out state))      ;=> 12
 ```
 
-The second result costs one re-execution of the inner read, not a recomputation
+`read` takes its continuation first and its modifiables after, like multi-arity
+`clojure.core/map`. Naming several is exactly the nested reads it replaces —
+one dependence edge per modifiable, nested left to right — so the second result
+costs one re-execution of the innermost read, not a recomputation
 of the whole graph. That is the point: propagation cost scales with the size of
 the change, not the size of the computation.
 
@@ -37,7 +38,8 @@ Write-once modifiables plus eager, priority-queue-driven change propagation —
 Acar's self-adjusting computation (CMU-CS-05-129; Acar, Blelloch & Harper,
 *Adaptive Functional Programming*, POPL'02).
 
-- **`read` registers a dependence and runs its continuation immediately.** The
+- **`read` registers a dependence on each of its modifiables and runs its
+  continuation immediately**, on their current values in argument order. The
   continuation ends by writing its destination cell. A modifiable's contents
   escape only through a `write!`, which is what keeps the dependence graph
   honest — read a cell with `deref-mod` inside a continuation and the
@@ -67,11 +69,12 @@ single-write form is awkward or expensive. A cell created with
   (let [some-input (inc/mod [1 2 3])
         total (inc/versioned-mod 0)
         out   (inc/mod)]
-    (inc/read some-input
+    (inc/read
       (fn [xs]
         (inc/reset! total 0)                        ; re-execution reset
         (doseq [x xs] (inc/swap! total + x))
-        (inc/write! out (inc/deref-mod total))))
+        (inc/write! out (inc/deref-mod total)))
+      some-input)
     {:out out}))
 ```
 
@@ -102,7 +105,7 @@ rest of that reader's interval on its next re-execution.
 |---|---|
 | `(with-incremental [] & body)` | Run `body` in a fresh engine; returns its value. Cells it returns stay usable afterwards. |
 | `(mod)` / `(mod v)` / `(mod eq? v)` | Create a cell: unwritten, written, or written with a custom conservative comparator. |
-| `(read m k)` | Register a dependence of `k` on `m` and run `k` on `m`'s value. Returns nil. |
+| `(read k m & ms)` | Register a dependence of `k` on each modifiable and run `k` once on their values, in argument order. Returns nil. |
 | `(write! m v)` | Write `v` into `m`. Once per cell per run; refuses a versioned cell. |
 | `(deref-mod m)` | `m`'s value, recording **no** dependence. For inspection from outside a read. |
 | `(change! m v)` | Edit an input between propagations. |
@@ -123,8 +126,9 @@ variant churns less than the plain one), never on absolute values.
 Errors carry a stable programmatic identity in their `ex-data`. Match on
 `(:error (ex-data e))`, not on the message:
 
-`:corevector.incremental/no-engine`, `/not-modifiable`, `/unset-mod`,
-`/write-once`, `/engine-in-use`, `/not-versioned`, `/write-on-versioned`. One
+`:corevector.incremental/no-engine`, `/not-modifiable`, `/not-continuation`,
+`/unset-mod`, `/write-once`, `/engine-in-use`, `/not-versioned`,
+`/write-on-versioned`. One
 more, `/interval-invariant`, reports an internal-consistency failure rather
 than a misuse — if you ever see it, it is a bug in this library.
 
@@ -142,11 +146,20 @@ write does not trip write-once.
 
 **`read` needs a value.** Reading a cell that has never been written throws
 `:corevector.incremental/unset-mod`; dependence edges only exist on cells that
-already hold something.
+already hold something. With several modifiables the reads run left to right,
+so an earlier one's continuation has already run by the time a later unset cell
+throws.
+
+**The continuation comes first.** `(read m k)`, the argument order this library
+used before, throws `:corevector.incremental/not-continuation` rather than
+failing obscurely later: a modifiable is a map, and maps are `IFn`, so nothing
+downstream would notice until it tried to call the cell as a continuation.
 
 **Nest reads shallowly.** `read` runs its continuation inside the caller's
-stack frame, so an N-deep chain of nested reads is an N-deep stack. Fold wide
-inputs with a balanced combiner tree (O(log N) deep), not a linear chain —
+stack frame, so an N-deep chain of nested reads is an N-deep stack — and since
+`(read k m1 .. mN)` *is* that chain, one read of N modifiables costs N frames
+just the same. Fold wide inputs with a balanced combiner tree (O(log N) deep),
+not a linear chain, and do not hand `read` an unbounded collection of cells —
 `clz` in particular has a stack ceiling around 75 nested continuation frames.
 
 **A run is single-threaded.** The ambient engine is a dynamic var, so an engine

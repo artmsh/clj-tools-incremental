@@ -15,9 +15,7 @@
            (let [x   (inc/mod 1)
                  y   (inc/mod 2)
                  out (inc/mod)]
-             (inc/read x (fn [xv]
-                           (inc/read y (fn [yv]
-                                         (inc/write! out (+ xv yv))))))
+             (inc/read (fn [xv yv] (inc/write! out (+ xv yv))) x y)
              {:x x :out out})))
 
        (inc/deref-mod (:out state))            ;=> 3
@@ -27,10 +25,11 @@
 
    The model is write-once modifiables plus eager propagation:
 
-   - `read` registers a dependence and runs its continuation immediately. The
-     continuation ends by writing its destination cell; a modifiable's contents
-     escape only through a `write!`, which is what keeps the dependence graph
-     honest.
+   - `read` takes its continuation first and its modifiables after, like
+     multi-arity `clojure.core/map`. It registers a dependence on each of them
+     and runs the continuation immediately. The continuation ends by writing
+     its destination cell; a modifiable's contents escape only through a
+     `write!`, which is what keeps the dependence graph honest.
    - A write that leaves the value unchanged (by `=`, or by the cell's own
      comparator) enqueues nothing. That pruning is what makes propagation cost
      scale with the size of the change rather than the size of the computation.
@@ -357,20 +356,8 @@
     (finally
       (update-fields! engine update :reader-depth dec))))
 
-(defn read
-  "Register a dependence of the continuation `k` on modifiable `m`, run `k`
-   once on `m`'s current value, and bracket the whole thing with a private
-   interval on the virtual clock. `k` should end by writing its destination.
-
-   Returns nil — a modifiable's contents leave only through a `write!`.
-
-   The interval's end stamp is dedicated to this read: it is strictly greater
-   than any nested sub-read's end, so reads never alias on their boundary, and
-   re-execution can reclaim the whole interval without dangling a sibling's
-   or parent's marker.
-
-   `k` runs inside the caller's stack frame, so nested reads nest the stack —
-   fold wide inputs with a balanced combiner tree, not a linear chain."
+(defn- read-one
+  "Register one dependence and run `k` with the modifiable's current value."
   [m k]
   (let [engine (require-engine)
         m (as-mod m)]
@@ -390,6 +377,54 @@
         (update-fields! m update :out-edges conj edge)
         (update-fields! engine (fn [s] (-> s (update :live-reads inc) bump-churn)))
         nil))))
+
+(defn- read-many
+  "Nest one read per modifiable, then invoke `k` with the collected values in
+   argument order."
+  [k mods values]
+  (read-one (first mods)
+            (fn [value]
+              (let [values (conj values value)]
+                (if-let [more (next mods)]
+                  (read-many k more values)
+                  (apply k values))))))
+
+(defn read
+  "Register dependences of the continuation `k` on modifiables `m` and `ms`,
+   run `k` once on their current values in argument order, and bracket the
+   whole thing with private intervals on the virtual clock. `k` should end by
+   writing its destination.
+
+   The continuation comes first and the modifiables follow, as in multi-arity
+   `clojure.core/map`:
+
+       (read (fn [av bv] (write! out (+ av bv))) a b)
+
+   Returns nil — a modifiable's contents leave only through a `write!`.
+
+   Reading several modifiables is exactly the nested reads it replaces: one
+   dependence edge and one interval per modifiable, nested left to right. So a
+   change to the last argument re-executes only the innermost continuation
+   frame, and re-run counts match the hand-nested form.
+
+   Each interval's end stamp is dedicated to its read: it is strictly greater
+   than any nested sub-read's end, so reads never alias on their boundary, and
+   re-execution can reclaim the whole interval without dangling a sibling's or
+   parent's marker.
+
+   `k` runs inside the caller's stack frame, and each modifiable adds one more
+   frame — so reading N modifiables nests the stack N deep, exactly as the
+   nested reads would have. Fold wide inputs with a balanced combiner tree, not
+   a linear chain, and do not pass an unbounded collection here."
+  [k m & ms]
+  (when (mod? k)
+    (fail :corevector.incremental/not-continuation
+          "read takes the continuation first: (read k m & ms)"))
+  (when-not (ifn? k)
+    (fail :corevector.incremental/not-continuation
+          "read expects a continuation function as its first argument"))
+  (read-many k (into [(as-mod m)] (map as-mod) ms) [])
+  nil)
 
 ;; ── interval walks ───────────────────────────────────────────────────────────
 

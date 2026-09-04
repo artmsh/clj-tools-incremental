@@ -25,12 +25,72 @@
                 (let [a (inc/mod 1)
                       b (inc/mod 2)
                       out (inc/mod)]
-                  (inc/read a (fn [x]
-                                (inc/read b (fn [y]
-                                              (inc/write! out (+ x y))))))
+                  ;; deliberately hand-nested rather than `(read k a b)`:
+                  ;; the two forms build the identical trace, and both paths
+                  ;; must stay exercised
+                  (inc/read (fn [x]
+                              (inc/read (fn [y] (inc/write! out (+ x y))) b))
+                            a)
                   {:out out}))]
     (is (= 3 (inc/deref-mod (:out state))))
     (is (zero? (dbg/rerun-count (:out state))))))
+
+(deftest read-takes-one-modifiable
+  (let [state (inc/with-incremental []
+                (let [a (inc/mod 3)
+                      out (inc/mod)]
+                  (inc/read (fn [av] (inc/write! out (* 2 av))) a)
+                  {:a a :out out}))]
+    (is (= 6 (inc/deref-mod (:out state))))
+    (inc/change! (:a state) 4)
+    (inc/propagate! (:out state))
+    (is (= 8 (inc/deref-mod (:out state))))))
+
+(deftest read-passes-values-in-argument-order
+  (testing "the continuation's params line up with the modifiables, left to right"
+    ;; The destination collects the values as a vector rather than summing
+    ;; them: a commutative combiner would pass even if the order were reversed.
+    (let [{:keys [a b c out]}
+          (inc/with-incremental []
+            (let [a (inc/mod :a) b (inc/mod :b) c (inc/mod :c)
+                  out (inc/mod)]
+              (inc/read (fn [av bv cv] (inc/write! out [av bv cv])) a b c)
+              {:a a :b b :c c :out out}))]
+      (is (= [:a :b :c] (inc/deref-mod out)))
+      (inc/change! b :B)
+      (inc/propagate! out)
+      (is (= [:a :B :c] (inc/deref-mod out)) "the middle argument stayed in the middle")
+      (inc/change! a :A)
+      (inc/change! c :C)
+      (inc/propagate! out)
+      (is (= [:A :B :C] (inc/deref-mod out))))))
+
+(deftest read-of-many-reruns-only-from-the-earliest-changed-input
+  (testing "an edit re-executes the suffix of the chain, not all of it"
+    ;; `(read k a b c)` nests a inside-out, so an edit to `c` re-executes only
+    ;; the innermost read, while an edit to `a` re-executes the outermost and
+    ;; rebuilds the two below it. Either way exactly one recorded read re-runs;
+    ;; what differs is how much trace the re-run throws away and recreates,
+    ;; which is what `propagate-churn` measures.
+    (let [{:keys [a c out]}
+          (inc/with-incremental []
+            (let [a (inc/mod 1) b (inc/mod 2) c (inc/mod 3)
+                  out (inc/mod)]
+              (inc/read (fn [av bv cv] (inc/write! out (+ av bv cv))) a b c)
+              {:a a :b b :c c :out out}))
+          churn-before (dbg/propagate-churn out)]
+      (inc/change! c 30)
+      (inc/propagate! out)
+      (is (= 33 (inc/deref-mod out)))
+      (is (= 1 (dbg/rerun-count out)) "only the innermost read re-ran")
+      (let [churn-of-last (- (dbg/propagate-churn out) churn-before)]
+        (inc/change! a 10)
+        (inc/propagate! out)
+        (is (= 42 (inc/deref-mod out)))
+        (is (= 2 (dbg/rerun-count out)) "and one read re-ran for the first input too")
+        (is (> (- (dbg/propagate-churn out) churn-before churn-of-last)
+               churn-of-last)
+            "but editing the first input rebuilds the two reads nested under it")))))
 
 (deftest with-incremental-returns-the-body-value
   (is (= :done (inc/with-incremental [] :done))))
@@ -45,17 +105,16 @@
 ;; ── consistency oracles ──────────────────────────────────────────────────────
 
 (defn- linear
-  "out = ((a + b) * 2) + c, as a chain of nested reads."
+  "out = ((a + b) * 2) + c, as a two-stage chain. Each stage names both of its
+   inputs in one `read` — the multi-modifiable form of the nested reads it
+   replaces, and structurally identical to them: same edges, same intervals,
+   so the re-run counts below are the same either way."
   []
   (inc/with-incremental []
     (let [a (inc/mod 1) b (inc/mod 2) c (inc/mod 3)
           mid (inc/mod) out (inc/mod)]
-      (inc/read a (fn [av]
-                    (inc/read b (fn [bv]
-                                  (inc/write! mid (* 2 (+ av bv)))))))
-      (inc/read mid (fn [mv]
-                      (inc/read c (fn [cv]
-                                    (inc/write! out (+ mv cv))))))
+      (inc/read (fn [av bv] (inc/write! mid (* 2 (+ av bv)))) a b)
+      (inc/read (fn [mv cv] (inc/write! out (+ mv cv))) mid c)
       {:a a :b b :c c :out out})))
 
 (defn- from-scratch-linear [a b c] (+ (* 2 (+ a b)) c))
@@ -88,9 +147,9 @@
   (inc/with-incremental []
     (let [a (inc/mod 1) b (inc/mod 2) c (inc/mod 3)
           left (inc/mod) right (inc/mod) out (inc/mod)]
-      (inc/read a (fn [av] (inc/read b (fn [bv] (inc/write! left (+ av bv))))))
-      (inc/read a (fn [av] (inc/read c (fn [cv] (inc/write! right (+ av cv))))))
-      (inc/read left (fn [lv] (inc/read right (fn [rv] (inc/write! out (+ lv rv))))))
+      (inc/read (fn [av bv] (inc/write! left (+ av bv))) a b)
+      (inc/read (fn [av cv] (inc/write! right (+ av cv))) a c)
+      (inc/read (fn [lv rv] (inc/write! out (+ lv rv))) left right)
       {:a a :b b :c c :out out})))
 
 (defn- from-scratch-diamond [a b c] (+ (+ a b) (+ a c)))
@@ -118,9 +177,11 @@
                   x (inc/mod 100)
                   y (inc/mod 200)
                   out (inc/mod)]
-              (inc/read flag (fn [f]
-                               (inc/read (if f x y)
-                                         (fn [v] (inc/write! out v)))))
+              ;; the inner source is chosen from the outer value, so this
+              ;; nesting cannot collapse into one multi-modifiable read
+              (inc/read (fn [f]
+                          (inc/read (fn [v] (inc/write! out v)) (if f x y)))
+                        flag)
               {:flag flag :x x :y y :out out}))]
       (is (= 100 (inc/deref-mod out)))
       (inc/change! flag false)
@@ -147,8 +208,8 @@
                   out (inc/mod)
                   runs (atom 0)]
               ;; mid is a's parity: changing a from 1 to 3 leaves it alone
-              (inc/read a (fn [av] (inc/write! mid (clojure.core/mod av 2))))
-              (inc/read mid (fn [mv] (swap! runs inc) (inc/write! out (* 10 mv))))
+              (inc/read (fn [av] (inc/write! mid (clojure.core/mod av 2))) a)
+              (inc/read (fn [mv] (swap! runs inc) (inc/write! out (* 10 mv))) mid)
               {:a a :out out :downstream-runs runs}))]
       (is (= 1 @downstream-runs))
       (inc/change! a 3)
@@ -168,9 +229,10 @@
                   a (inc/mod (fn [x y] (= (pos? x) (pos? y))) 1)
                   out (inc/mod)
                   runs (atom 0)]
-              (inc/read a (fn [av]
-                            (swap! runs inc)
-                            (inc/write! out (if (pos? av) :pos :non-pos))))
+              (inc/read (fn [av]
+                          (swap! runs inc)
+                          (inc/write! out (if (pos? av) :pos :non-pos)))
+                        a)
               {:a a :out out :runs runs}))]
       (is (= 1 @runs))
       (is (= :pos (inc/deref-mod out)))
@@ -189,7 +251,7 @@
   (is (= :corevector.incremental/no-engine (err (fn [] (inc/mod 1)))))
   (let [m (inc/with-incremental [] (inc/mod 1))]
     (is (= :corevector.incremental/no-engine
-           (err (fn [] (inc/read m (fn [_] nil))))))
+           (err (fn [] (inc/read (fn [_] nil) m)))))
     (is (= :corevector.incremental/no-engine
            (err (fn [] (inc/write! m 2)))))
     (is (= :corevector.incremental/no-engine (err (fn [] (inc/memo (fn [] nil))))))))
@@ -199,14 +261,30 @@
   (is (= :corevector.incremental/not-modifiable (err (fn [] (inc/change! :nope 1)))))
   (is (= :corevector.incremental/not-modifiable (err (fn [] (inc/propagate! 5)))))
   (is (= :corevector.incremental/not-modifiable
-         (err (fn [] (inc/with-incremental [] (inc/read 5 (fn [_] nil))))))))
+         (err (fn [] (inc/with-incremental [] (inc/read (fn [_] nil) 5))))))
+  (is (= :corevector.incremental/not-modifiable
+         (err (fn [] (inc/with-incremental []
+                       (inc/read (fn [_ _] nil) (inc/mod 1) :nope)))))
+      "every modifiable argument is checked, not just the first"))
+
+(deftest read-takes-its-continuation-first
+  (testing "the pre-#11 argument order fails where the mistake is made"
+    ;; A modifiable is a map, and maps are IFn, so nothing downstream would
+    ;; notice `(read m k)` until it tried to call the cell as a continuation.
+    (is (= :corevector.incremental/not-continuation
+           (err (fn [] (inc/with-incremental []
+                         (let [m (inc/mod 1)]
+                           (inc/read m (fn [_] nil))))))))
+    (is (= :corevector.incremental/not-continuation
+           (err (fn [] (inc/with-incremental [] (inc/read 5 (inc/mod 1))))))
+        "and a non-callable first argument is rejected before any read runs")))
 
 (deftest unset-cell-cannot-be-observed
   (is (= :corevector.incremental/unset-mod
          (err (fn [] (inc/with-incremental [] (inc/deref-mod (inc/mod)))))))
   (is (= :corevector.incremental/unset-mod
          (err (fn [] (inc/with-incremental []
-                       (inc/read (inc/mod) (fn [_] nil))))))))
+                       (inc/read (fn [_] nil) (inc/mod))))))))
 
 (deftest write-once-per-run
   (is (= :corevector.incremental/write-once
@@ -225,7 +303,7 @@
     (is (= 420
            (inc/with-incremental []
              (let [a (inc/mod 1) out (inc/mod)]
-               (inc/read a (fn [av] (inc/write! out (* 10 av))))
+               (inc/read (fn [av] (inc/write! out (* 10 av))) a)
                (inc/change! a 42)
                (inc/propagate! out)
                (inc/deref-mod out)))))))
@@ -239,7 +317,7 @@
     (let [captured (atom nil)
           out (inc/with-incremental []
                 (let [a (inc/mod 1) out (inc/mod)]
-                  (inc/read a (fn [av] (inc/write! out av)))
+                  (inc/read (fn [av] (inc/write! out av)) a)
                   ;; stand in for another thread reaching the engine mid-run:
                   ;; no ambient engine, engine already claimed
                   (reset! captured
@@ -262,9 +340,10 @@
   (let [{:keys [a out]}
         (inc/with-incremental []
           (let [a (inc/mod 1) out (inc/mod)]
-            (inc/read a (fn [av]
-                          (when (= av :boom) (throw (ex-info "boom" {:error :test/boom})))
-                          (inc/write! out av)))
+            (inc/read (fn [av]
+                        (when (= av :boom) (throw (ex-info "boom" {:error :test/boom})))
+                        (inc/write! out av))
+                      a)
             {:a a :out out}))]
     (inc/change! a :boom)
     (is (= :test/boom (err (fn [] (inc/propagate! out)))))
@@ -322,6 +401,44 @@
    :mods (dbg/live-mods h)
    :memo (dbg/live-memo h)})
 
+(deftest read-of-many-is-exactly-the-nested-reads-it-replaces
+  (testing "one multi-modifiable read builds the same trace as the hand-nested form"
+    ;; This is the claim the migration of the oracles below rests on: `(read k
+    ;; a b c)` is nested reads, not a new kind of node, so re-run counts and
+    ;; live-space counts must be indistinguishable.
+    (let [build (fn [wire]
+                  (inc/with-incremental []
+                    (let [a (inc/mod 1) b (inc/mod 2) c (inc/mod 3)
+                          out (inc/mod)]
+                      (wire a b c out)
+                      {:a a :b b :c c :out out})))
+          flat (build (fn [a b c out]
+                        (inc/read (fn [av bv cv] (inc/write! out (+ av (* 10 bv) (* 100 cv))))
+                                  a b c)))
+          nested (build (fn [a b c out]
+                          (inc/read
+                            (fn [av]
+                              (inc/read
+                                (fn [bv]
+                                  (inc/read
+                                    (fn [cv] (inc/write! out (+ av (* 10 bv) (* 100 cv))))
+                                    c))
+                                b))
+                            a)))]
+      (is (= (inc/deref-mod (:out nested)) (inc/deref-mod (:out flat))))
+      (is (= (counts (:out nested)) (counts (:out flat)))
+          "same reads, stamps, cells and memo entries")
+      (doseq [[k v] [[:c 7] [:a 9] [:b 4] [:c 7]]]
+        (doseq [s [flat nested]]
+          (inc/change! (k s) v)
+          (inc/propagate! (:out s)))
+        (is (= (inc/deref-mod (:out nested)) (inc/deref-mod (:out flat)))
+            (str "after editing " k))
+        (is (= (dbg/rerun-count (:out nested)) (dbg/rerun-count (:out flat)))
+            (str "same re-run count after editing " k))
+        (is (= (counts (:out nested)) (counts (:out flat)))
+            (str "same live space after editing " k))))))
+
 (deftest live-counts-are-history-independent-linear
   (testing "an edited engine holds exactly what a from-scratch one holds"
     (let [edited (linear)
@@ -349,10 +466,13 @@
   (let [{:keys [a out]}
         (inc/with-incremental []
           (let [a (inc/mod 1) out (inc/mod)]
-            (inc/read a (fn [av]
-                          ;; a cell born inside the read: transient
-                          (let [tmp (inc/mod (* 2 av))]
-                            (inc/read tmp (fn [tv] (inc/write! out (inc tv)))))))
+            (inc/read (fn [av]
+                        ;; a cell born inside the read: transient, and its own
+                        ;; read cannot join the outer one — the cell does not
+                        ;; exist until the outer continuation runs
+                        (let [tmp (inc/mod (* 2 av))]
+                          (inc/read (fn [tv] (inc/write! out (inc tv))) tmp)))
+                      a)
             {:a a :out out}))
         after-first (dbg/live-mods out)]
     (is (= 3 (inc/deref-mod out)))
@@ -386,9 +506,11 @@
                   out (inc/mod)]
               ;; the inner read is created *inside* the outer read, so it lives
               ;; in the outer read's interval and is retired when outer re-runs
-              (inc/read outer (fn [ov]
-                                (inc/read inner (fn [iv]
-                                                  (inc/write! out (+ ov iv))))))
+              ;; hand-nested on purpose: `(read k outer inner)` builds exactly
+              ;; this containment, and spelling it out states the hazard
+              (inc/read (fn [ov]
+                          (inc/read (fn [iv] (inc/write! out (+ ov iv))) inner))
+                        outer)
               {:outer outer :inner inner :out out}))]
       (is (= 11 (inc/deref-mod out)))
       ;; dirty both in one pass: the inner read is queued *and* gets retired by
@@ -416,9 +538,9 @@
                 g (inc/memo (fn [tag]
                               (swap! calls inc)
                               (let [mid (inc/mod)]
-                                (inc/read base (fn [bv] (inc/write! mid (+ bv tag))))
+                                (inc/read (fn [bv] (inc/write! mid (+ bv tag))) base)
                                 (inc/deref-mod mid))))]
-            (inc/read trig (fn [tv] (inc/write! out (+ tv (g 7)))))
+            (inc/read (fn [tv] (inc/write! out (+ tv (g 7)))) trig)
             {:trig trig :out out :calls calls}))]
     (is (= 107 (inc/deref-mod out)))
     (is (= 1 @calls))
@@ -436,9 +558,9 @@
                         out (inc/mod)
                         g (wrap (fn [tag]
                                   (let [mid (inc/mod)]
-                                    (inc/read base (fn [bv] (inc/write! mid (+ bv tag))))
+                                    (inc/read (fn [bv] (inc/write! mid (+ bv tag))) base)
                                     (inc/deref-mod mid))))]
-                    (inc/read trig (fn [tv] (inc/write! out (+ tv (g 7)))))
+                    (inc/read (fn [tv] (inc/write! out (+ tv (g 7)))) trig)
                     {:trig trig :out out})))
         memoized (build inc/memo)
         plain (build identity)]
@@ -459,9 +581,9 @@
                 out (inc/mod)
                 g (inc/memo (fn [tag]
                               (let [mid (inc/mod)]
-                                (inc/read base (fn [bv] (inc/write! mid (+ bv tag))))
+                                (inc/read (fn [bv] (inc/write! mid (+ bv tag))) base)
                                 (inc/deref-mod mid))))]
-            (inc/read trig (fn [tv] (inc/write! out (+ tv (g 7)))))
+            (inc/read (fn [tv] (inc/write! out (+ tv (g 7)))) trig)
             {:trig trig :base base :out out}))]
     (dotimes [i 20]
       (inc/change! trig i)
@@ -477,9 +599,9 @@
                         out (inc/mod)
                         g (inc/memo (fn [tag]
                                       (let [mid (inc/mod)]
-                                        (inc/read base (fn [bv] (inc/write! mid (+ bv tag))))
+                                        (inc/read (fn [bv] (inc/write! mid (+ bv tag))) base)
                                         (inc/deref-mod mid))))]
-                    (inc/read trig (fn [tv] (inc/write! out (+ tv (g 7)))))
+                    (inc/read (fn [tv] (inc/write! out (+ tv (g 7)))) trig)
                     {:trig trig :out out})))
         edited (build)
         fresh (build)]
@@ -501,9 +623,9 @@
                   g (inc/memo (fn [k]
                                 (swap! calls inc)
                                 (let [mid (inc/mod)]
-                                  (inc/read base (fn [bv] (inc/write! mid (+ bv (count k)))))
+                                  (inc/read (fn [bv] (inc/write! mid (+ bv (count k)))) base)
                                   (inc/deref-mod mid))))]
-              (inc/read trig (fn [tv] (inc/write! out (+ tv (g (list 1 2 3))))))
+              (inc/read (fn [tv] (inc/write! out (+ tv (g (list 1 2 3))))) trig)
               {:trig trig :out out :calls calls}))]
       (is (= 8 (inc/deref-mod out)))
       (inc/change! trig 1)
@@ -516,9 +638,10 @@
               (let [a (inc/mod 1)
                     out (inc/mod)]
                 (is (zero? (dbg/live-mods out)) "body cells are not counted as transient")
-                (inc/read a (fn [av]
-                              (let [tmp (inc/mod av)]
-                                (inc/read tmp (fn [tv] (inc/write! out tv))))))
+                (inc/read (fn [av]
+                            (let [tmp (inc/mod av)]
+                              (inc/read (fn [tv] (inc/write! out tv)) tmp)))
+                          a)
                 out))]
     (is (= 1 (inc/deref-mod out)))
     (is (= 1 (dbg/live-mods out)))))
@@ -526,7 +649,8 @@
 ;; ── randomized oracle fuzz ───────────────────────────────────────────────────
 
 (defn- build-sum-tree
-  "A balanced binary sum tree over `n` leaf cells, assembled with nested reads.
+  "A balanced binary sum tree over `n` leaf cells, each internal node reading
+   both of its children in one `read`.
    Returns {:leaves [..] :root mod}. This is the shape that stresses interval
    nesting: every internal node's read lives inside no other read, but its
    children's reads are created before it and must stay ordered."
@@ -542,9 +666,7 @@
                 (if (= 2 (count pair))
                   (let [[l r] pair
                         out (inc/mod)]
-                    (inc/read l (fn [lv]
-                                  (inc/read r (fn [rv]
-                                                (inc/write! out (+ lv rv))))))
+                    (inc/read (fn [lv rv] (inc/write! out (+ lv rv))) l r)
                     [out])
                   pair))
               (partition-all 2 level))))))))
@@ -566,9 +688,10 @@
                   ;; one "parse" per source, into its own destination
                   parsed (mapv (fn [s]
                                  (let [dest (inc/mod)]
-                                   (inc/read s (fn [v]
-                                                 (swap! work update v (fnil inc 0))
-                                                 (inc/write! dest (* 100 v))))
+                                   (inc/read (fn [v]
+                                               (swap! work update v (fnil inc 0))
+                                               (inc/write! dest (* 100 v)))
+                                             s)
                                    dest))
                                srcs)]
               (loop [level parsed]
@@ -579,9 +702,7 @@
                                    (if (= 2 (count pair))
                                      (let [[l r] pair
                                            out (inc/mod)]
-                                       (inc/read l (fn [lv]
-                                                     (inc/read r (fn [rv]
-                                                                   (inc/write! out (+ lv rv))))))
+                                       (inc/read (fn [lv rv] (inc/write! out (+ lv rv))) l r)
                                        [out])
                                      pair))
                                  (partition-all 2 level))))))))
@@ -655,10 +776,10 @@
           mid (inc/mod)
           out (inc/mod)
           g (inc/memo (fn [tag]
-                        (inc/read base (fn [bv] (inc/write! mid (+ bv tag))))
+                        (inc/read (fn [bv] (inc/write! mid (+ bv tag))) base)
                         :ok))]
-      (inc/read trig (fn [_] (g 7)))
-      (inc/read mid (fn [mv] (inc/write! out mv)))
+      (inc/read (fn [_] (g 7)) trig)
+      (inc/read (fn [mv] (inc/write! out mv)) mid)
       {:trig trig :base base :out out})))
 
 (deftest memo-fusion-rescued-read-still-reruns
@@ -702,9 +823,9 @@
                   out (inc/mod)
                   g (inc/memo (fn [tag]
                                 (let [mid (inc/mod)]
-                                  (inc/read base (fn [bv] (inc/write! mid (+ bv tag))))
+                                  (inc/read (fn [bv] (inc/write! mid (+ bv tag))) base)
                                   (inc/deref-mod mid))))]
-              (inc/read trig (fn [tv] (inc/write! out (+ tv (g 7)))))
+              (inc/read (fn [tv] (inc/write! out (+ tv (g 7)))) trig)
               {:trig trig :base base :out out}))]
       (is (= 107 (inc/deref-mod out)))
       (inc/change! trig 1)
@@ -740,8 +861,8 @@
             (let [trig (inc/mod 0)
                   v (inc/versioned-mod 100)
                   out (inc/mod)]
-              (inc/read trig (fn [tv] (inc/reset! v (+ 100 tv))))
-              (inc/read v (fn [vv] (inc/write! out vv)))
+              (inc/read (fn [tv] (inc/reset! v (+ 100 tv))) trig)
+              (inc/read (fn [vv] (inc/write! out vv)) v)
               {:trig trig :out out}))]
       (is (= 100 (inc/deref-mod out)))
       (is (zero? (dbg/rerun-count out)) "nothing has re-run yet")
@@ -761,8 +882,8 @@
                   out (inc/mod)
                   runs (atom 0)]
               ;; odd trig resets v to 100 (its own initial value), even to 200
-              (inc/read trig (fn [tv] (inc/reset! v (if (odd? tv) 100 200))))
-              (inc/read v (fn [vv] (swap! runs inc) (inc/write! out vv)))
+              (inc/read (fn [tv] (inc/reset! v (if (odd? tv) 100 200))) trig)
+              (inc/read (fn [vv] (swap! runs inc) (inc/write! out vv)) v)
               {:trig trig :out out :runs runs}))]
       (is (= 1 @runs))
       (inc/change! trig 3) ;; still odd — reset! writes the same value again
@@ -779,7 +900,7 @@
             (let [v (inc/versioned-mod 1)
                   out (inc/mod)
                   downstream (atom 0)]
-              (inc/read v (fn [vv] (swap! downstream inc) (inc/write! out vv)))
+              (inc/read (fn [vv] (swap! downstream inc) (inc/write! out vv)) v)
               ;; a top-level reset!, not from inside a reader — nothing is
               ;; draining the dirty queue during the initial body
               (inc/reset! v 2)

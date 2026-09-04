@@ -66,8 +66,14 @@
 ;; which needs org.clojure/test.check — absent from this project's deps.
 (s/def ::inc/eq-fn ifn?)
 
-;; A `read` continuation, invoked as `(k value)`; its return value is discarded.
-(s/def ::inc/continuation ifn?)
+;; A `read` continuation, invoked as `(k v)` — or `(k v1 .. vN)` when the read
+;; names N modifiables; its return value is discarded. `ifn?` alone is not
+;; enough here: a modifiable is a map, and maps are `ifn?`, so `ifn?` would
+;; conform the swapped legacy call `(read m k)` at the `:k` position and then
+;; report the failure against the SECOND argument. Excluding modifiables makes
+;; the arity-order mistake fail where it is made, matching the runtime's
+;; `::inc/not-continuation` guard.
+(s/def ::inc/continuation (s/and ifn? (complement inc/mod?)))
 
 ;; The thunk `call-with-incremental` runs, invoked as `(thunk)`.
 (s/def ::inc/thunk ifn?)
@@ -82,7 +88,7 @@
 ;; library did not document throwing is exactly the case worth catching in a
 ;; spec, not silently accepting as "some keyword or other".
 ;;
-;; The first seven are misuse. `/interval-invariant` is different in kind: it
+;; The first eight are misuse. `/interval-invariant` is different in kind: it
 ;; reports an internal-consistency failure of the engine, i.e. a bug in the
 ;; library, and is unreachable by any documented misuse — it is in the set
 ;; because it is a value this library can genuinely put in an ex-data, not
@@ -90,6 +96,7 @@
 (s/def ::inc/error-id
   #{:corevector.incremental/no-engine
     :corevector.incremental/not-modifiable
+    :corevector.incremental/not-continuation
     :corevector.incremental/unset-mod
     :corevector.incremental/write-once
     :corevector.incremental/engine-in-use
@@ -170,7 +177,9 @@
 ;; returned its continuation's value would be an escape hatch around `write!`
 ;; and would silently end incrementality.
 (s/fdef corevector.incremental/read
-  :args (s/cat :m ::inc/modifiable :k ::inc/continuation)
+  :args (s/cat :k ::inc/continuation
+               :m ::inc/modifiable
+               :ms (s/* ::inc/modifiable))
   :ret nil?)
 
 (s/fdef corevector.incremental/propagate!

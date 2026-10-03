@@ -1,11 +1,11 @@
-(ns corevector.incremental.specs.alpha
+(ns tools.incremental.specs.alpha
   "Optional clojure.spec.alpha (spec1 — NOT `clojure.alpha.spec`/spec2, which is
    git-dep-only and never released to Maven Central) definitions for
-   corevector.incremental.
+   tools.incremental.
 
    JVM Clojure ONLY. clz has no clojure.spec.alpha at all and stock Babashka
    does not bundle it, so this file lives outside `:paths` (it is loaded via the
-   `.spec` extra-path alias), is never required by corevector.incremental
+   `.spec` extra-path alias), is never required by tools.incremental
    itself, and never appears on script/test-all.sh's command lines. Loading it
    has zero effect on the library's three-runtime portability.
 
@@ -29,16 +29,16 @@
    (`mod?`, a node-kind keyword lookup) and never by shape.
 
    ERROR KEY: this library's ex-data key is `:error` (see `fail` in
-   corevector.incremental), NOT `:type` as in the sibling corevector.anthropic
+   tools.incremental), NOT `:type` as in the sibling corevector.anthropic
    library. Do not copy that name across.
 
    NOTE: unlike `defn`/`def`, `s/def` and `s/fdef` are 2-arg macros (key,
    spec-form) with no docstring slot — the explanatory comments below sit ABOVE
    each form rather than inside it. Keywords are written `::inc/x`, which the
-   `inc` alias resolves to `:corevector.incremental/x`: data specs register
+   `inc` alias resolves to `:tools.incremental/x`: data specs register
    under the SOURCE namespace, so callers find them where they expect."
   (:require [clojure.spec.alpha :as s]
-            [corevector.incremental :as inc]))
+            [tools.incremental :as inc]))
 
 ;; ── nodes ────────────────────────────────────────────────────────────────────
 
@@ -49,12 +49,12 @@
 (s/def ::inc/modifiable inc/mod?)
 
 ;; The engine node `engine-of` returns. Same identity-not-shape rule: a keyword
-;; lookup on the outer map, no deref. `:corevector.incremental/type` is the
+;; lookup on the outer map, no deref. `:tools.incremental/type` is the
 ;; library's private node-kind key, written out literally here; it is NOT
 ;; registered as a spec, deliberately — registering a spec under that keyword
 ;; would make it look like a validatable field of every node map.
 (s/def ::inc/engine
-  (fn [x] (and (map? x) (= :engine (get x :corevector.incremental/type)))))
+  (fn [x] (and (map? x) (= :engine (get x :tools.incremental/type)))))
 
 ;; ── callables ────────────────────────────────────────────────────────────────
 
@@ -83,7 +83,7 @@
 
 ;; ── errors ───────────────────────────────────────────────────────────────────
 
-;; Every `:error` identity corevector.incremental itself can throw — see `fail`
+;; Every `:error` identity tools.incremental itself can throw — see `fail`
 ;; and the README's error list. A closed set on purpose: an `:error` this
 ;; library did not document throwing is exactly the case worth catching in a
 ;; spec, not silently accepting as "some keyword or other".
@@ -94,15 +94,15 @@
 ;; because it is a value this library can genuinely put in an ex-data, not
 ;; because a caller can provoke it.
 (s/def ::inc/error-id
-  #{:corevector.incremental/no-engine
-    :corevector.incremental/not-modifiable
-    :corevector.incremental/not-continuation
-    :corevector.incremental/unset-mod
-    :corevector.incremental/write-once
-    :corevector.incremental/engine-in-use
-    :corevector.incremental/not-versioned
-    :corevector.incremental/write-on-versioned
-    :corevector.incremental/interval-invariant})
+  #{:tools.incremental/no-engine
+    :tools.incremental/not-modifiable
+    :tools.incremental/not-continuation
+    :tools.incremental/unset-mod
+    :tools.incremental/write-once
+    :tools.incremental/engine-in-use
+    :tools.incremental/not-versioned
+    :tools.incremental/write-on-versioned
+    :tools.incremental/interval-invariant})
 
 (s/def ::inc/error ::inc/error-id)
 
@@ -118,32 +118,32 @@
 ;;
 ;; Every fdef whose first parameter is a cell specs it as ::inc/modifiable, not
 ;; `any?`. That does mean instrumenting turns the library's own documented
-;; `:corevector.incremental/not-modifiable` ex-info into a spec failure for
+;; `:tools.incremental/not-modifiable` ex-info into a spec failure for
 ;; calls like `(deref-mod 5)` — instrument intercepts before the function body's
 ;; `as-mod` ever runs. Accepting every valid shape and rejecting invalid ones is
 ;; the point of the spec; the library's runtime error path is unchanged when
 ;; instrument is off, which is the default.
 
-(s/fdef corevector.incremental/mod?
+(s/fdef tools.incremental/mod?
   :args (s/cat :x any?)
   :ret boolean?)
 
 ;; The three arities are distinguished by argument COUNT alone, so the branches
 ;; cannot alias even when the 1-arity value is itself a function: a top-level
 ;; regex spec must consume all of its input.
-(s/fdef corevector.incremental/mod
+(s/fdef tools.incremental/mod
   :args (s/alt :unwritten (s/cat)
                :value     (s/cat :v any?)
                :eq+value  (s/cat :eq? ::inc/eq-fn :v any?))
   :ret ::inc/modifiable)
 
 ;; Unlike `mod`, there is no 0-arity: a versioned cell is never unset.
-(s/fdef corevector.incremental/versioned-mod
+(s/fdef tools.incremental/versioned-mod
   :args (s/alt :value    (s/cat :v any?)
                :eq+value (s/cat :eq? ::inc/eq-fn :v any?))
   :ret ::inc/modifiable)
 
-(s/fdef corevector.incremental/versioned?
+(s/fdef tools.incremental/versioned?
   :args (s/cat :x any?)
   :ret boolean?)
 
@@ -151,23 +151,23 @@
 ;; `(mod nil)` is a legal written cell, so nil is a legal result too. Reading an
 ;; unwritten cell throws :unset-mod rather than returning a distinguishable
 ;; sentinel, which is why there is no nilable-or-not question to answer here.
-(s/fdef corevector.incremental/deref-mod
+(s/fdef tools.incremental/deref-mod
   :args (s/cat :m ::inc/modifiable)
   :ret any?)
 
-(s/fdef corevector.incremental/write!
+(s/fdef tools.incremental/write!
   :args (s/cat :m ::inc/modifiable :v any?)
   :ret nil?)
 
-(s/fdef corevector.incremental/reset!
+(s/fdef tools.incremental/reset!
   :args (s/cat :m ::inc/modifiable :v any?)
   :ret nil?)
 
-(s/fdef corevector.incremental/swap!
+(s/fdef tools.incremental/swap!
   :args (s/cat :m ::inc/modifiable :f ifn? :args (s/* any?))
   :ret nil?)
 
-(s/fdef corevector.incremental/change!
+(s/fdef tools.incremental/change!
   :args (s/cat :m ::inc/modifiable :v any?)
   :ret nil?)
 
@@ -176,30 +176,30 @@
 ;; write!"). It is a contract, not an implementation artifact: a `read` that
 ;; returned its continuation's value would be an escape hatch around `write!`
 ;; and would silently end incrementality.
-(s/fdef corevector.incremental/read
+(s/fdef tools.incremental/read
   :args (s/cat :k ::inc/continuation
                :m ::inc/modifiable
                :ms (s/* ::inc/modifiable))
   :ret nil?)
 
-(s/fdef corevector.incremental/propagate!
+(s/fdef tools.incremental/propagate!
   :args (s/cat :h ::inc/modifiable)
   :ret nil?)
 
 ;; `:ret fn?` (not `ifn?`): `memo` returns a literal `(fn [& args] ...)`, so the
 ;; narrower predicate is entailed here rather than assumed — the reverse of the
 ;; ::inc/eq-fn argument above, where the caller supplies the value.
-(s/fdef corevector.incremental/memo
+(s/fdef tools.incremental/memo
   :args (s/cat :f ::inc/memoizable)
   :ret fn?)
 
-;; Documented "Internal; corevector.incremental.debug is the only intended
+;; Documented "Internal; tools.incremental.debug is the only intended
 ;; caller", but public, hence specced.
-(s/fdef corevector.incremental/engine-of
+(s/fdef tools.incremental/engine-of
   :args (s/cat :h ::inc/modifiable)
   :ret ::inc/engine)
 
-(s/fdef corevector.incremental/call-with-incremental
+(s/fdef tools.incremental/call-with-incremental
   :args (s/cat :thunk ::inc/thunk)
   :ret any?)
 
@@ -212,5 +212,5 @@
 ;; vector is accepted for symmetry with the native clz macro and is ignored"),
 ;; and it accepts 100% of the documented corpus: every call site in the README,
 ;; the tests and the docstrings passes `[]`.
-(s/fdef corevector.incremental/with-incremental
+(s/fdef tools.incremental/with-incremental
   :args (s/cat :bindings vector? :body (s/* any?)))

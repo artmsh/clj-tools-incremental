@@ -1,4 +1,4 @@
 {:paths ["src" "test"]
  :tasks
  {test {:doc  "Run the suite on Babashka"
-        :task (exec 'corevector.incremental.test-runner/-main)}}}
+        :task (exec 'tools.incremental.test-runner/-main)}}}

@@ -1,6 +1,6 @@
 # Imperative versioned modifiables (opt-in) — design
 
-Ticket: corevector-incremental#9 (clj-tools-incremental#9)
+Ticket: clj-tools-incremental#9 (clj-tools-incremental#9)
 (migrated from art/clz#93; original background/motivation there).
 
 ## Problem
@@ -99,10 +99,10 @@ is no interaction to reason about between the two write paths.
 
 | Kind | Trigger |
 |---|---|
-| `:corevector.incremental/not-versioned` | `reset!`/`swap!` called on a non-versioned modifiable |
-| `:corevector.incremental/write-on-versioned` | `write!` called on a versioned modifiable |
-| `:corevector.incremental/not-modifiable` | (reused, via `as-mod`) `reset!`/`swap!` on a non-modifiable |
-| `:corevector.incremental/no-engine` | (reused, via `require-engine`) no active engine |
+| `:tools.incremental/not-versioned` | `reset!`/`swap!` called on a non-versioned modifiable |
+| `:tools.incremental/write-on-versioned` | `write!` called on a versioned modifiable |
+| `:tools.incremental/not-modifiable` | (reused, via `as-mod`) `reset!`/`swap!` on a non-modifiable |
+| `:tools.incremental/no-engine` | (reused, via `require-engine`) no active engine |
 
 `versioned?` never throws — like `mod?`, it is a total predicate: `(versioned? 5)` and `(versioned? nil)` both return `false` rather than raising `::not-modifiable`.
 
@@ -116,7 +116,7 @@ already used for `mod`/`read`.
 
 ## Testing
 
-Extends `test/corevector/incremental_test.clj`, matching its existing
+Extends `test/tools/incremental_test.clj`, matching its existing
 conventions (plain `deftest`s + `dbg/rerun-count` assertions, `err` helper for
 checking `(:error (ex-data e))`):
 

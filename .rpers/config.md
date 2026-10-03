@@ -1,3 +1,3 @@
 workflow: superpowers
 tickets: forgejo
-repo: art/corevector-incremental
+repo: art/clj-tools-incremental

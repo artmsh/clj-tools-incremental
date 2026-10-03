@@ -3,4 +3,4 @@
  :aliases
  {:spec {:extra-paths [".spec"]}
   :test {:extra-paths ["test"]
-         :main-opts   ["-m" "corevector.incremental.test-runner"]}}}
+         :main-opts   ["-m" "tools.incremental.test-runner"]}}}

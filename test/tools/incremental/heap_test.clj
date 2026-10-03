@@ -1,6 +1,6 @@
-(ns corevector.incremental.heap-test
-  (:require [corevector.incremental.heap :as h]
-            [corevector.incremental.rng :as rng]
+(ns tools.incremental.heap-test
+  (:require [tools.incremental.heap :as h]
+            [tools.incremental.rng :as rng]
             [clojure.test :refer [deftest is testing]]))
 
 ;; Items are boxes (atoms) so identity, not value, is what the index keys on —

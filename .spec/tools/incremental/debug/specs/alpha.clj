@@ -1,7 +1,7 @@
-(ns corevector.incremental.debug.specs.alpha
-  "Optional clojure.spec.alpha definitions for corevector.incremental.debug.
+(ns tools.incremental.debug.specs.alpha
+  "Optional clojure.spec.alpha definitions for tools.incremental.debug.
 
-   READ THIS FIRST: corevector.incremental.debug is explicitly NOT stable API.
+   READ THIS FIRST: tools.incremental.debug is explicitly NOT stable API.
    Its own ns docstring says so — it exposes the engine's internal accounting
    and 'a future representation may count differently'. These specs describe
    what the accessors return today; they are not a promise that the numbers
@@ -11,15 +11,15 @@
    absolute values — and a spec cannot express a relationship between two
    separate calls at all.
 
-   JVM Clojure only; opt-in; see corevector.incremental.specs.alpha's ns
+   JVM Clojure only; opt-in; see tools.incremental.specs.alpha's ns
    docstring for the runtime and identity-trap notes that apply here too.
 
    Every accessor takes any modifiable of the computation, which names the
    engine, exactly as `propagate!` does — hence the shared ::inc/modifiable."
   (:require [clojure.spec.alpha :as s]
-            [corevector.incremental :as inc]
-            [corevector.incremental.debug :as debug]
-            [corevector.incremental.specs.alpha]))
+            [tools.incremental :as inc]
+            [tools.incremental.debug :as debug]
+            [tools.incremental.specs.alpha]))
 
 ;; ── monotone counters ────────────────────────────────────────────────────────
 ;;
@@ -27,15 +27,15 @@
 ;; 0 and only ever `inc`'d (:rerun-count and :memo-hits over the engine's whole
 ;; life, :propagate-churn reset to 0 at the top of each `propagate!`).
 
-(s/fdef corevector.incremental.debug/rerun-count
+(s/fdef tools.incremental.debug/rerun-count
   :args (s/cat :h ::inc/modifiable)
   :ret nat-int?)
 
-(s/fdef corevector.incremental.debug/propagate-churn
+(s/fdef tools.incremental.debug/propagate-churn
   :args (s/cat :h ::inc/modifiable)
   :ret nat-int?)
 
-(s/fdef corevector.incremental.debug/memo-hits
+(s/fdef tools.incremental.debug/memo-hits
   :args (s/cat :h ::inc/modifiable)
   :ret nat-int?)
 
@@ -46,7 +46,7 @@
 ;; sentinel, so the count cannot reach 0. The docstring's own "sentinel
 ;; included" says the same thing.
 
-(s/fdef corevector.incremental.debug/live-stamps
+(s/fdef tools.incremental.debug/live-stamps
   :args (s/cat :h ::inc/modifiable)
   :ret pos-int?)
 
@@ -68,11 +68,11 @@
 ;; to dodge one: the choice is escalated rather than silently made, and :args
 ;; instrumentation is unaffected either way.
 
-(s/fdef corevector.incremental.debug/live-reads
+(s/fdef tools.incremental.debug/live-reads
   :args (s/cat :h ::inc/modifiable))
 
-(s/fdef corevector.incremental.debug/live-mods
+(s/fdef tools.incremental.debug/live-mods
   :args (s/cat :h ::inc/modifiable))
 
-(s/fdef corevector.incremental.debug/live-memo
+(s/fdef tools.incremental.debug/live-memo
   :args (s/cat :h ::inc/modifiable))

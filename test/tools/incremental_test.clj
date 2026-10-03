@@ -1,12 +1,12 @@
-(ns corevector.incremental-test
+(ns tools.incremental-test
   "Behavioural suite for the SAC engine. Every consistency oracle here has the
    same shape as its counterpart in the native engine's Zig suite: run the
    computation incrementally, then run the same computation from scratch, and
    require the two to agree."
-  (:require [corevector.incremental :as inc]
-            [corevector.incremental.debug :as dbg]
-            [corevector.incremental.order-maint :as om]
-            [corevector.incremental.rng :as rng]
+  (:require [tools.incremental :as inc]
+            [tools.incremental.debug :as dbg]
+            [tools.incremental.order-maint :as om]
+            [tools.incremental.rng :as rng]
             [clojure.test :refer [deftest is testing]]))
 
 (defn- err
@@ -248,21 +248,21 @@
 ;; ── error paths ──────────────────────────────────────────────────────────────
 
 (deftest engine-required-outside-a-run
-  (is (= :corevector.incremental/no-engine (err (fn [] (inc/mod 1)))))
+  (is (= :tools.incremental/no-engine (err (fn [] (inc/mod 1)))))
   (let [m (inc/with-incremental [] (inc/mod 1))]
-    (is (= :corevector.incremental/no-engine
+    (is (= :tools.incremental/no-engine
            (err (fn [] (inc/read (fn [_] nil) m)))))
-    (is (= :corevector.incremental/no-engine
+    (is (= :tools.incremental/no-engine
            (err (fn [] (inc/write! m 2)))))
-    (is (= :corevector.incremental/no-engine (err (fn [] (inc/memo (fn [] nil))))))))
+    (is (= :tools.incremental/no-engine (err (fn [] (inc/memo (fn [] nil))))))))
 
 (deftest wrong-argument-types
-  (is (= :corevector.incremental/not-modifiable (err (fn [] (inc/deref-mod 5)))))
-  (is (= :corevector.incremental/not-modifiable (err (fn [] (inc/change! :nope 1)))))
-  (is (= :corevector.incremental/not-modifiable (err (fn [] (inc/propagate! 5)))))
-  (is (= :corevector.incremental/not-modifiable
+  (is (= :tools.incremental/not-modifiable (err (fn [] (inc/deref-mod 5)))))
+  (is (= :tools.incremental/not-modifiable (err (fn [] (inc/change! :nope 1)))))
+  (is (= :tools.incremental/not-modifiable (err (fn [] (inc/propagate! 5)))))
+  (is (= :tools.incremental/not-modifiable
          (err (fn [] (inc/with-incremental [] (inc/read (fn [_] nil) 5))))))
-  (is (= :corevector.incremental/not-modifiable
+  (is (= :tools.incremental/not-modifiable
          (err (fn [] (inc/with-incremental []
                        (inc/read (fn [_ _] nil) (inc/mod 1) :nope)))))
       "every modifiable argument is checked, not just the first"))
@@ -271,23 +271,23 @@
   (testing "the pre-#11 argument order fails where the mistake is made"
     ;; A modifiable is a map, and maps are IFn, so nothing downstream would
     ;; notice `(read m k)` until it tried to call the cell as a continuation.
-    (is (= :corevector.incremental/not-continuation
+    (is (= :tools.incremental/not-continuation
            (err (fn [] (inc/with-incremental []
                          (let [m (inc/mod 1)]
                            (inc/read m (fn [_] nil))))))))
-    (is (= :corevector.incremental/not-continuation
+    (is (= :tools.incremental/not-continuation
            (err (fn [] (inc/with-incremental [] (inc/read 5 (inc/mod 1))))))
         "and a non-callable first argument is rejected before any read runs")))
 
 (deftest unset-cell-cannot-be-observed
-  (is (= :corevector.incremental/unset-mod
+  (is (= :tools.incremental/unset-mod
          (err (fn [] (inc/with-incremental [] (inc/deref-mod (inc/mod)))))))
-  (is (= :corevector.incremental/unset-mod
+  (is (= :tools.incremental/unset-mod
          (err (fn [] (inc/with-incremental []
                        (inc/read (fn [_] nil) (inc/mod))))))))
 
 (deftest write-once-per-run
-  (is (= :corevector.incremental/write-once
+  (is (= :tools.incremental/write-once
          (err (fn [] (inc/with-incremental []
                        (let [m (inc/mod)]
                          (inc/write! m 1)
@@ -324,7 +324,7 @@
                           (binding [inc/*engine* nil]
                             (err (fn [] (inc/propagate! out)))))
                   out))]
-      (is (= :corevector.incremental/engine-in-use @captured))
+      (is (= :tools.incremental/engine-in-use @captured))
       (is (= 1 (inc/deref-mod out)) "and the run itself completed"))))
 
 (deftest mod-predicate-does-not-force-its-argument
@@ -334,7 +334,7 @@
       (is (not (inc/mod? d)))
       (is (false? @forced) "the delay was not realized"))
     (is (not (inc/mod? (promise))) "and a promise did not block")
-    (is (not (inc/mod? (atom {:corevector.incremental/type :modifiable}))))))
+    (is (not (inc/mod? (atom {:tools.incremental/type :modifiable}))))))
 
 (deftest reader-throwing-during-propagate-surfaces
   (let [{:keys [a out]}
@@ -348,7 +348,7 @@
     (inc/change! a :boom)
     (is (= :test/boom (err (fn [] (inc/propagate! out)))))
     (testing "the engine is released, not wedged"
-      (is (not= :corevector.incremental/engine-in-use
+      (is (not= :tools.incremental/engine-in-use
                 (err (fn [] (inc/propagate! out))))))))
 
 ;; ── versioned modifiables ────────────────────────────────────────────────────
@@ -376,18 +376,18 @@
       (is (= 11 (inc/deref-mod v))))))
 
 (deftest reset-and-swap-require-a-versioned-modifiable
-  (is (= :corevector.incremental/not-versioned
+  (is (= :tools.incremental/not-versioned
          (err (fn [] (inc/with-incremental [] (inc/reset! (inc/mod 1) 2))))))
-  (is (= :corevector.incremental/not-versioned
+  (is (= :tools.incremental/not-versioned
          (err (fn [] (inc/with-incremental [] (inc/swap! (inc/mod 1) inc)))))))
 
 (deftest write-on-a-versioned-cell-throws
-  (is (= :corevector.incremental/write-on-versioned
+  (is (= :tools.incremental/write-on-versioned
          (err (fn [] (inc/with-incremental [] (inc/write! (inc/versioned-mod 1) 2)))))))
 
 (deftest write-once-still-fires-for-non-versioned-cells
   (testing "regression: the versioned guard does not weaken write!'s existing gate"
-    (is (= :corevector.incremental/write-once
+    (is (= :tools.incremental/write-once
            (err (fn [] (inc/with-incremental []
                          (let [m (inc/mod)]
                            (inc/write! m 1)

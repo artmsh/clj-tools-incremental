@@ -1,4 +1,4 @@
-;; corevector.incremental — two-stage incremental sum
+;; tools.incremental — two-stage incremental sum
 ;; Run: bb examples/incremental_demo.clj
 ;;      clojure -M -e "(load-file \"examples/incremental_demo.clj\")"
 ;;
@@ -6,8 +6,8 @@
 ;; Changing an upstream input (a) cascades through both stages.
 ;; Changing a leaf input (c) only re-runs stage 2.
 
-(require '[corevector.incremental :as inc]
-         '[corevector.incremental.debug :as debug])
+(require '[tools.incremental :as inc]
+         '[tools.incremental.debug :as debug])
 
 ;; Initial run: a=1, b=2, c=3 -> mid=3, out=6
 (def state

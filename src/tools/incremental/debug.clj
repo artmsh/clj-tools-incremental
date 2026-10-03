@@ -1,4 +1,4 @@
-(ns corevector.incremental.debug
+(ns tools.incremental.debug
   "Introspection on a running engine — how much work propagation did, and how
    much of the graph is live.
 
@@ -11,8 +11,8 @@
 
    Every function takes any modifiable of the computation, which names the
    engine, exactly as `propagate!` does."
-  (:require [corevector.incremental :as inc]
-            [corevector.incremental.order-maint :as om]))
+  (:require [tools.incremental :as inc]
+            [tools.incremental.order-maint :as om]))
 
 (defn- stat [h k]
   (k @(:state (inc/engine-of h))))

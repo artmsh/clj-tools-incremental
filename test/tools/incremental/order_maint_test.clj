@@ -1,6 +1,6 @@
-(ns corevector.incremental.order-maint-test
-  (:require [corevector.incremental.order-maint :as om]
-            [corevector.incremental.rng :as rng]
+(ns tools.incremental.order-maint-test
+  (:require [tools.incremental.order-maint :as om]
+            [tools.incremental.rng :as rng]
             [clojure.test :refer [deftest is testing]]))
 
 (defn- nodes

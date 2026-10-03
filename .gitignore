@@ -3,3 +3,10 @@
 *.clzc
 .DS_Store
 target/
+
+# Local agent scaffolding and session artifacts
+/.agents/
+/.claude/
+/.omc/
+/docs/rpers/
+/skills-lock.json

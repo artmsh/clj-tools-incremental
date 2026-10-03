@@ -159,8 +159,9 @@ downstream would notice until it tried to call the cell as a continuation.
 stack frame, so an N-deep chain of nested reads is an N-deep stack — and since
 `(read k m1 .. mN)` *is* that chain, one read of N modifiables costs N frames
 just the same. Fold wide inputs with a balanced combiner tree (O(log N) deep),
-not a linear chain, and do not hand `read` an unbounded collection of cells —
-`clz` in particular has a stack ceiling around 75 nested continuation frames.
+not a linear chain, and do not hand `read` an unbounded collection of cells.
+The practical limit depends on the runtime and the continuation body; a read
+of 400 modifiables has been verified on all three supported runtimes.
 
 **A run is single-threaded.** The ambient engine is a dynamic var, so an engine
 may be created on one thread and edited from another later, but two operations
@@ -187,6 +188,18 @@ surfaces, but the remaining queue is discarded and the dependence graph is left
 inconsistent. Rebuild rather than continue.
 
 ## Running the tests
+
+Optional `clojure.spec.alpha` definitions live in `.spec/`, outside the default
+classpath, and are JVM-only. Load them explicitly with the `:spec` alias:
+
+```sh
+clojure -M:spec -e "(require 'corevector.incremental.specs.alpha 'corevector.incremental.debug.specs.alpha)"
+```
+
+Function argument instrumentation requires an explicit
+`clojure.spec.test.alpha/instrument` call. Loading the specs also enables the
+compiler's argument checks for the `with-incremental` macro. The ordinary
+library and three-runtime suite do not load these definitions.
 
 ```
 script/test-all.sh          # all three runtimes

@@ -1,5 +1,6 @@
 {:paths ["src"]
  :deps  {org.clojure/clojure {:mvn/version "1.12.0"}}
  :aliases
- {:test {:extra-paths ["test"]
+ {:spec {:extra-paths [".spec"]}
+  :test {:extra-paths ["test"]
          :main-opts   ["-m" "corevector.incremental.test-runner"]}}}

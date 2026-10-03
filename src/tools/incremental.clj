@@ -1,4 +1,4 @@
-(ns corevector.incremental
+(ns tools.incremental
   "Self-adjusting computation: build a computation once out of modifiable
    cells, edit its inputs, and have only the parts that actually depend on the
    edit re-execute.
@@ -8,7 +8,7 @@
    CS-05-129; Acar, Blelloch & Harper, \"Adaptive Functional Programming\",
    POPL'02). It runs unmodified on JVM Clojure, Babashka, and clz.
 
-       (require '[corevector.incremental :as inc])
+       (require '[tools.incremental :as inc])
 
        (def state
          (inc/with-incremental []
@@ -35,7 +35,7 @@
      scale with the size of the change rather than the size of the computation.
    - `propagate!` re-executes exactly the affected reads, in execution order,
      splicing fresh sub-traces in place of the obsolete ones. Execution order
-     comes from a virtual clock (`corevector.incremental.order-maint`); the
+     comes from a virtual clock (`tools.incremental.order-maint`); the
      re-execution queue is keyed on it.
    - `memo` reuses a recorded sub-trace instead of re-running its function when
      a memoized call recurs with the same arguments inside a re-executing read.
@@ -46,8 +46,8 @@
    so an engine can be created on one thread and edited from another later, but
    two operations must never overlap on one engine."
   (:refer-clojure :exclude [mod read reset! swap!])
-  (:require [corevector.incremental.heap :as heap]
-            [corevector.incremental.order-maint :as om]))
+  (:require [tools.incremental.heap :as heap]
+            [tools.incremental.order-maint :as om]))
 
 ;; ── errors ───────────────────────────────────────────────────────────────────
 
@@ -68,7 +68,7 @@
 ;; still distinct, and `=` stops at the atom instead of recursing through the
 ;; graph's reference cycles.
 
-(def ^:private TYPE :corevector.incremental/type)
+(def ^:private TYPE :tools.incremental/type)
 
 (defn- node [kind initial-fields]
   {TYPE kind :state (atom initial-fields)})
@@ -93,7 +93,7 @@
 (defn- as-mod [x]
   (if (mod? x)
     x
-    (fail :corevector.incremental/not-modifiable "expected a modifiable")))
+    (fail :tools.incremental/not-modifiable "expected a modifiable")))
 
 (defn- without
   "`coll` minus the one element identical to `x`."
@@ -133,11 +133,11 @@
 
 (defn- require-engine []
   (or *engine*
-      (fail :corevector.incremental/no-engine
+      (fail :tools.incremental/no-engine
             "no active engine — wrap the computation in with-incremental")))
 
 (defn engine-of
-  "The engine driving `h`'s computation. Internal; `corevector.incremental.debug`
+  "The engine driving `h`'s computation. Internal; `tools.incremental.debug`
    is the only intended caller."
   [h]
   (:engine (fields (as-mod h))))
@@ -155,7 +155,7 @@
   [engine]
   (when (and (pos? (:claim-depth (fields engine)))
              (not (identical? *engine* engine)))
-    (fail :corevector.incremental/engine-in-use
+    (fail :tools.incremental/engine-in-use
           "engine is already running an operation"))
   (update-fields! engine update :claim-depth inc))
 
@@ -262,7 +262,7 @@
    conservative comparator — the same role it plays for plain `mod`.
 
    Only `reset!`/`swap!` may write a versioned cell afterwards; `write!`
-   throws `:corevector.incremental/write-on-versioned`."
+   throws `:tools.incremental/write-on-versioned`."
   ([v] (mod-impl nil v true true))
   ([eq? v] (mod-impl eq? v true true)))
 
@@ -278,24 +278,24 @@
   [m]
   (let [m (as-mod m)]
     (when-not (:written? (fields m))
-      (fail :corevector.incremental/unset-mod "modifiable has no value yet"))
+      (fail :tools.incremental/unset-mod "modifiable has no value yet"))
     (:value (fields m))))
 
 (defn write!
   "Write `v` into `m`, ending a changeable computation. Write-once is enforced
    per run: writing the same cell twice within one (re-)execution throws. `m`
    must not be versioned — a versioned cell throws
-   `:corevector.incremental/write-on-versioned`; use `reset!`/`swap!` on it
+   `:tools.incremental/write-on-versioned`; use `reset!`/`swap!` on it
    instead."
   [m v]
   (let [engine (require-engine)
         m (as-mod m)
         {:keys [versioned? written? write-epoch]} (fields m)]
     (when versioned?
-      (fail :corevector.incremental/write-on-versioned
+      (fail :tools.incremental/write-on-versioned
             "write! does not apply to a versioned modifiable — use reset!/swap!"))
     (when (and written? (= write-epoch (:epoch (fields engine))))
-      (fail :corevector.incremental/write-once
+      (fail :tools.incremental/write-once
             "modifiable already written in this run"))
     (update-cell! engine m v true)
     nil))
@@ -303,13 +303,13 @@
 (defn reset!
   "Write `v` into the versioned modifiable `m`, any number of times per run.
    Requires `m` was created with `versioned-mod`; throws
-   `:corevector.incremental/not-versioned` otherwise. Unlike `write!`, this
+   `:tools.incremental/not-versioned` otherwise. Unlike `write!`, this
    never trips write-once."
   [m v]
   (let [engine (require-engine)
         m (as-mod m)]
     (when-not (:versioned? (fields m))
-      (fail :corevector.incremental/not-versioned
+      (fail :tools.incremental/not-versioned
             "reset! requires a versioned modifiable — see versioned-mod"))
     (update-cell! engine m v true)
     nil))
@@ -320,7 +320,7 @@
   [m f & args]
   (let [m (as-mod m)]
     (when-not (:versioned? (fields m))
-      (fail :corevector.incremental/not-versioned
+      (fail :tools.incremental/not-versioned
             "swap! requires a versioned modifiable — see versioned-mod"))
     (reset! m (apply f (deref-mod m) args))))
 
@@ -362,7 +362,7 @@
   (let [engine (require-engine)
         m (as-mod m)]
     (when-not (:written? (fields m))
-      (fail :corevector.incremental/unset-mod "read of a modifiable with no value"))
+      (fail :tools.incremental/unset-mod "read of a modifiable with no value"))
     (let [clock (:clock (fields engine))
           start (om/insert-after-current! clock)]
       (with-reader-depth engine (fn [] (k (:value (fields m)))))
@@ -418,10 +418,10 @@
    a linear chain, and do not pass an unbounded collection here."
   [k m & ms]
   (when (mod? k)
-    (fail :corevector.incremental/not-continuation
+    (fail :tools.incremental/not-continuation
           "read takes the continuation first: (read k m & ms)"))
   (when-not (ifn? k)
-    (fail :corevector.incremental/not-continuation
+    (fail :tools.incremental/not-continuation
           "read expects a continuation function as its first argument"))
   (read-many k (into [(as-mod m)] (map as-mod) ms) [])
   nil)
@@ -572,7 +572,7 @@
           inner (fields r)]
       (when-not (and (om/before? (:start outer) (:start inner))
                      (not (om/before? (:end outer) (:end inner))))
-        (fail :corevector.incremental/interval-invariant
+        (fail :tools.incremental/interval-invariant
               "read interval is not nested inside the interval being retired")))))
 
 (defn- retire-interval!
@@ -704,4 +704,4 @@
    value. The binding vector is accepted for symmetry with the native clz macro
    and is ignored."
   [_bindings & body]
-  `(corevector.incremental/call-with-incremental (fn [] ~@body)))
+  `(tools.incremental/call-with-incremental (fn [] ~@body)))

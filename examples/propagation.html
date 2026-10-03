@@ -1,4 +1,4 @@
-<title>How a change finds its own order — corevector.incremental</title>
+<title>How a change finds its own order — tools.incremental</title>
 
 <style>
   :root {
@@ -298,7 +298,7 @@
 <main>
 
   <header class="masthead">
-    <div class="eyebrow">corevector.incremental · propagate!</div>
+    <div class="eyebrow">tools.incremental · propagate!</div>
     <h1>A change finds its own order</h1>
     <p class="dek">
       <code>propagate!</code> never sorts the reads it re-runs, and never
@@ -310,7 +310,7 @@
 
   <section class="prose">
     <p>
-      The computation is <code>corevector.incremental_test/linear</code> —
+      The computation is <code>tools.incremental_test/linear</code> —
       one of the suite's own consistency oracles, reproduced verbatim:
     </p>
     <pre><code>(<span class="k">let</span> [a (inc/mod 1) b (inc/mod 2) c (inc/mod 3)
@@ -484,13 +484,13 @@
   <footer>
     <span>Traced against the real engine, not simulated:</span>
     <div class="refs">
-      <span>propagate-loop! — src/corevector/incremental.clj:567</span>
-      <span>rerun! — src/corevector/incremental.clj:547</span>
-      <span>retire-interval! — src/corevector/incremental.clj:489</span>
-      <span>update-cell! (the enqueue-on-change rule) — src/corevector/incremental.clj:182</span>
-      <span>order-maintenance clock — src/corevector/incremental/order_maint.clj</span>
-      <span>indexed min-heap — src/corevector/incremental/heap.clj</span>
-      <span>linear / o-change-not-o-computation — test/corevector/incremental_test.clj:47</span>
+      <span>propagate-loop! — src/tools/incremental.clj:567</span>
+      <span>rerun! — src/tools/incremental.clj:547</span>
+      <span>retire-interval! — src/tools/incremental.clj:489</span>
+      <span>update-cell! (the enqueue-on-change rule) — src/tools/incremental.clj:182</span>
+      <span>order-maintenance clock — src/tools/incremental/order_maint.clj</span>
+      <span>indexed min-heap — src/tools/incremental/heap.clj</span>
+      <span>linear / o-change-not-o-computation — test/tools/incremental_test.clj:47</span>
     </div>
   </footer>
 

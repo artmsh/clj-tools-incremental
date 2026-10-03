@@ -1,4 +1,4 @@
-(ns corevector.incremental.heap
+(ns tools.incremental.heap
   "Indexed binary min-heap: `push!` / `pop-min!` / `remove-item!` are all
    O(log n), `queued?` and `size` are O(1).
 

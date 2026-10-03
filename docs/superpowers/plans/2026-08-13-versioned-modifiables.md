@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add an opt-in `versioned-mod`/`reset!`/`swap!` escape hatch to `corevector.incremental`, letting a flagged cell be written any number of times per run instead of `mod`'s write-once discipline, while leaving `mod`/`write!`'s existing behavior for plain cells untouched.
+**Goal:** Add an opt-in `versioned-mod`/`reset!`/`swap!` escape hatch to `tools.incremental`, letting a flagged cell be written any number of times per run instead of `mod`'s write-once discipline, while leaving `mod`/`write!`'s existing behavior for plain cells untouched.
 
 **Architecture:** One new field (`:versioned?`) on the modifiable node. `reset!`/`swap!` call the existing `update-cell!` exactly like `write!` does, just without `write!`'s write-once epoch check — this reuses the existing `:out-edges` (reader-set) and `:dirty` heap (cascade queue) unchanged, so a mid-`propagate!`-pass `reset!` cascades to dependents automatically with zero changes to `propagate-loop!`. `write!` gains one added guard clause that refuses a versioned cell.
 
@@ -12,9 +12,9 @@
 
 - No dependencies beyond `clojure.core` (README:8).
 - Must run unmodified on JVM Clojure, Babashka, and `clz` (README:7) — every task's verification step runs at minimum `clojure -M:test`; the final task runs all three via `script/test-all.sh`.
-- Single-threaded engine, ambient `*engine*` dynamic var (module docstring, `src/corevector/incremental.clj:44-46`) — no new concurrency primitives.
+- Single-threaded engine, ambient `*engine*` dynamic var (module docstring, `src/tools/incremental.clj:44-46`) — no new concurrency primitives.
 - No cycle/runaway-cascade detection (locked design decision — spec §"Locked decisions" item 3).
-- `write!`'s existing write-once epoch check (`src/corevector/incremental.clj:268-270`) must not change for non-versioned cells — every task that touches `write!` re-runs `write-once-still-fires-for-non-versioned-cells` (Task 3) as a regression guard.
+- `write!`'s existing write-once epoch check (`src/tools/incremental.clj:268-270`) must not change for non-versioned cells — every task that touches `write!` re-runs `write-once-still-fires-for-non-versioned-cells` (Task 3) as a regression guard.
 
 All code in this plan has been prototyped and verified end-to-end (all three
 runtimes, `clojure -M:test` / `bb test` / `clz -L src -L test test ...`) before
@@ -25,8 +25,8 @@ below is copied from a passing run, not derived by hand.
 
 ## File Structure
 
-- **Modify:** `src/corevector/incremental.clj` — `:refer-clojure :exclude` list, `update-fields!`, `mod-impl`, `mod`, new `versioned-mod`/`versioned?`, `write!`, new `reset!`/`swap!`.
-- **Modify:** `test/corevector/incremental_test.clj` — new `;; ── versioned modifiables ──` section, inserted between the existing `;; ── error paths ──` and `;; ── space integrity ──` sections (after `reader-throwing-during-propagate-surfaces`, before `counts`/`live-counts-are-history-independent-linear`).
+- **Modify:** `src/tools/incremental.clj` — `:refer-clojure :exclude` list, `update-fields!`, `mod-impl`, `mod`, new `versioned-mod`/`versioned?`, `write!`, new `reset!`/`swap!`.
+- **Modify:** `test/tools/incremental_test.clj` — new `;; ── versioned modifiables ──` section, inserted between the existing `;; ── error paths ──` and `;; ── space integrity ──` sections (after `reader-throwing-during-propagate-surfaces`, before `counts`/`live-counts-are-history-independent-linear`).
 - **Modify:** `README.md` — new "Imperative versioned modifiables (opt-in)" section after "## The model"; new rows in the "## API" table; two new error kinds in the errors list.
 
 No new files.
@@ -36,8 +36,8 @@ No new files.
 ### Task 1: Versioned cell creation — data model + constructors
 
 **Files:**
-- Modify: `src/corevector/incremental.clj:209-249` (`mod-impl`, `mod`)
-- Test: `test/corevector/incremental_test.clj` (new section, first 1 deftest)
+- Modify: `src/tools/incremental.clj:209-249` (`mod-impl`, `mod`)
+- Test: `test/tools/incremental_test.clj` (new section, first 1 deftest)
 
 **Interfaces:**
 - Consumes: `node`, `fields`, `update-fields!`, `update-cell!`, `require-engine`, `mod?` (all already defined above this point in the file).
@@ -45,7 +45,7 @@ No new files.
 
 - [ ] **Step 1: Write the failing test**
 
-Add to `test/corevector/incremental_test.clj`, in a new section right before `;; ── space integrity ──────────────────────────────────────────────────────────`:
+Add to `test/tools/incremental_test.clj`, in a new section right before `;; ── space integrity ──────────────────────────────────────────────────────────`:
 
 ```clojure
 ;; ── versioned modifiables ────────────────────────────────────────────────────
@@ -63,11 +63,11 @@ Add to `test/corevector/incremental_test.clj`, in a new section right before `;;
 - [ ] **Step 2: Run test to verify it fails**
 
 Run: `clojure -M:test`
-Expected: a compile-time error — `Syntax error compiling at (corevector/incremental_test.clj:...). Unable to resolve symbol: versioned-mod in this context`. (A macro-expansion-time failure aborts the whole namespace load, so every test in the file reports as failing to run — that is the expected "red" for this step, not a per-test assertion failure.)
+Expected: a compile-time error — `Syntax error compiling at (tools/incremental_test.clj:...). Unable to resolve symbol: versioned-mod in this context`. (A macro-expansion-time failure aborts the whole namespace load, so every test in the file reports as failing to run — that is the expected "red" for this step, not a per-test assertion failure.)
 
 - [ ] **Step 3: Write minimal implementation**
 
-In `src/corevector/incremental.clj`, change `mod-impl`'s signature and its `node` call to carry the new field:
+In `src/tools/incremental.clj`, change `mod-impl`'s signature and its `node` call to carry the new field:
 
 ```clojure
 (defn- mod-impl [eq-fn v write? versioned?]
@@ -116,7 +116,7 @@ Immediately after `mod` (before `deref-mod`), add:
    conservative comparator — the same role it plays for plain `mod`.
 
    Only `reset!`/`swap!` may write a versioned cell afterwards; `write!`
-   throws `:corevector.incremental/write-on-versioned`."
+   throws `:tools.incremental/write-on-versioned`."
   ([v] (mod-impl nil v true true))
   ([eq? v] (mod-impl eq? v true true)))
 
@@ -134,7 +134,7 @@ Expected: `Ran 57 tests containing 3824 assertions. 0 failures, 0 errors.` (56 p
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/corevector/incremental.clj test/corevector/incremental_test.clj
+git add src/tools/incremental.clj test/tools/incremental_test.clj
 git commit -m "feat: versioned-mod / versioned? — data model for opt-in versioned modifiables"
 ```
 
@@ -143,8 +143,8 @@ git commit -m "feat: versioned-mod / versioned? — data model for opt-in versio
 ### Task 2: `reset!` / `swap!` — the write path
 
 **Files:**
-- Modify: `src/corevector/incremental.clj:47` (`:refer-clojure :exclude`), `:83-85` (`update-fields!`), new `reset!`/`swap!` after `write!`
-- Test: `test/corevector/incremental_test.clj`
+- Modify: `src/tools/incremental.clj:47` (`:refer-clojure :exclude`), `:83-85` (`update-fields!`), new `reset!`/`swap!` after `write!`
+- Test: `test/tools/incremental_test.clj`
 
 **Interfaces:**
 - Consumes: `require-engine`, `as-mod`, `fields`, `update-cell!`, `deref-mod`, `fail` (all pre-existing); `:versioned?` field (Task 1).
@@ -171,9 +171,9 @@ Add to the same `;; ── versioned modifiables ──` section, after `version
       (is (= 11 (inc/deref-mod v))))))
 
 (deftest reset-and-swap-require-a-versioned-modifiable
-  (is (= :corevector.incremental/not-versioned
+  (is (= :tools.incremental/not-versioned
          (err (fn [] (inc/with-incremental [] (inc/reset! (inc/mod 1) 2))))))
-  (is (= :corevector.incremental/not-versioned
+  (is (= :tools.incremental/not-versioned
          (err (fn [] (inc/with-incremental [] (inc/swap! (inc/mod 1) inc)))))))
 ```
 
@@ -204,13 +204,13 @@ Then, immediately after `write!`, add:
 (defn reset!
   "Write `v` into the versioned modifiable `m`, any number of times per run.
    Requires `m` was created with `versioned-mod`; throws
-   `:corevector.incremental/not-versioned` otherwise. Unlike `write!`, this
+   `:tools.incremental/not-versioned` otherwise. Unlike `write!`, this
    never trips write-once."
   [m v]
   (let [engine (require-engine)
         m (as-mod m)]
     (when-not (:versioned? (fields m))
-      (fail :corevector.incremental/not-versioned
+      (fail :tools.incremental/not-versioned
             "reset! requires a versioned modifiable — see versioned-mod"))
     (update-cell! engine m v true)
     nil))
@@ -230,7 +230,7 @@ Expected: `Ran 60 tests ... 0 failures, 0 errors.` (57 from Task 1 + 3 new).
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/corevector/incremental.clj test/corevector/incremental_test.clj
+git add src/tools/incremental.clj test/tools/incremental_test.clj
 git commit -m "feat: reset!/swap! — bypass write-once for versioned modifiables"
 ```
 
@@ -239,8 +239,8 @@ git commit -m "feat: reset!/swap! — bypass write-once for versioned modifiable
 ### Task 3: `write!` refuses a versioned cell
 
 **Files:**
-- Modify: `src/corevector/incremental.clj:261-272` (`write!`)
-- Test: `test/corevector/incremental_test.clj`
+- Modify: `src/tools/incremental.clj:261-272` (`write!`)
+- Test: `test/tools/incremental_test.clj`
 
 **Interfaces:**
 - Consumes: `:versioned?` field (Task 1), `fail`.
@@ -250,12 +250,12 @@ git commit -m "feat: reset!/swap! — bypass write-once for versioned modifiable
 
 ```clojure
 (deftest write-on-a-versioned-cell-throws
-  (is (= :corevector.incremental/write-on-versioned
+  (is (= :tools.incremental/write-on-versioned
          (err (fn [] (inc/with-incremental [] (inc/write! (inc/versioned-mod 1) 2)))))))
 
 (deftest write-once-still-fires-for-non-versioned-cells
   (testing "regression: the versioned guard does not weaken write!'s existing gate"
-    (is (= :corevector.incremental/write-once
+    (is (= :tools.incremental/write-once
            (err (fn [] (inc/with-incremental []
                          (let [m (inc/mod)]
                            (inc/write! m 1)
@@ -265,7 +265,7 @@ git commit -m "feat: reset!/swap! — bypass write-once for versioned modifiable
 - [ ] **Step 2: Run test to verify it fails**
 
 Run: `clojure -M:test`
-Expected: `write-on-a-versioned-cell-throws` FAILs — `write!` currently succeeds on a versioned cell instead of throwing (expected `:corevector.incremental/write-on-versioned`, got `nil`). `write-once-still-fires-for-non-versioned-cells` already passes (it exercises pre-existing behavior) — that is fine, it is asserting a property Task 3 must not break, not a new one.
+Expected: `write-on-a-versioned-cell-throws` FAILs — `write!` currently succeeds on a versioned cell instead of throwing (expected `:tools.incremental/write-on-versioned`, got `nil`). `write-once-still-fires-for-non-versioned-cells` already passes (it exercises pre-existing behavior) — that is fine, it is asserting a property Task 3 must not break, not a new one.
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -279,11 +279,11 @@ Replace `write!` with:
   (let [engine (require-engine)
         m (as-mod m)]
     (when (:versioned? (fields m))
-      (fail :corevector.incremental/write-on-versioned
+      (fail :tools.incremental/write-on-versioned
             "write! does not apply to a versioned modifiable — use reset!/swap!"))
     (let [{:keys [written? write-epoch]} (fields m)]
       (when (and written? (= write-epoch (:epoch (fields engine))))
-        (fail :corevector.incremental/write-once
+        (fail :tools.incremental/write-once
               "modifiable already written in this run"))
       (update-cell! engine m v true)
       nil)))
@@ -297,7 +297,7 @@ Expected: `Ran 62 tests ... 0 failures, 0 errors.` (60 from Task 2 + 2 new).
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/corevector/incremental.clj test/corevector/incremental_test.clj
+git add src/tools/incremental.clj test/tools/incremental_test.clj
 git commit -m "feat: write! refuses a versioned modifiable (:write-on-versioned)"
 ```
 
@@ -308,7 +308,7 @@ git commit -m "feat: write! refuses a versioned modifiable (:write-on-versioned)
 Pure verification task — no production code changes. This locks in the design's central mechanical claim (reusing the existing `:dirty` heap gives same-pass cascading for free) and the explicit out-of-scope boundary (no cascade during the initial run) as executable tests, not just prose.
 
 **Files:**
-- Test: `test/corevector/incremental_test.clj`
+- Test: `test/tools/incremental_test.clj`
 
 **Interfaces:**
 - Consumes: `versioned-mod`, `reset!`, `mod`, `read`, `write!`, `change!`, `propagate!`, `deref-mod`, `dbg/rerun-count` (all pre-existing by this point).
@@ -375,7 +375,7 @@ Pure verification task — no production code changes. This locks in the design'
       (is (= 2 (inc/deref-mod out))))))
 ```
 
-Note on `(swap! runs inc)` / `(swap! downstream inc)` inside these two tests: those are plain-atom `clojure.core/swap!` calls in the *test* namespace (`corevector.incremental-test`), which does not exclude `clojure.core/swap!` — only `corevector.incremental` (required here under the `inc` alias, never `:refer`red) does. No ambiguity, no change needed to the test namespace's requires.
+Note on `(swap! runs inc)` / `(swap! downstream inc)` inside these two tests: those are plain-atom `clojure.core/swap!` calls in the *test* namespace (`tools.incremental-test`), which does not exclude `clojure.core/swap!` — only `tools.incremental` (required here under the `inc` alias, never `:refer`red) does. No ambiguity, no change needed to the test namespace's requires.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -389,7 +389,7 @@ Expected: `Ran 65 tests containing 3844 assertions. 0 failures, 0 errors.` (62 f
 - [ ] **Step 4: Commit**
 
 ```bash
-git add test/corevector/incremental_test.clj
+git add test/tools/incremental_test.clj
 git commit -m "test: same-pass cascade, no-op pruning, and initial-run scope for versioned cells"
 ```
 
@@ -428,7 +428,7 @@ single-write form is awkward or expensive. A cell created with
     {:out out}))
 ```
 
-`write!` refuses a versioned cell (`:corevector.incremental/write-on-versioned`)
+`write!` refuses a versioned cell (`:tools.incremental/write-on-versioned`)
 — `reset!`/`swap!` are its only write path. A `reset!`/`swap!` made from
 inside a reader during an active `propagate!` pass cascades to that cell's
 own dependents within the same pass, exactly like any other cell's dirty
@@ -455,7 +455,7 @@ In the `## API` table, add these rows immediately after the `(mod? x)` row:
 Change:
 
 ```markdown
-`:corevector.incremental/no-engine`, `/not-modifiable`, `/unset-mod`,
+`:tools.incremental/no-engine`, `/not-modifiable`, `/unset-mod`,
 `/write-once`, `/engine-in-use`. One more, `/interval-invariant`, reports an
 internal-consistency failure rather than a misuse — if you ever see it, it is a
 bug in this library.
@@ -464,7 +464,7 @@ bug in this library.
 to:
 
 ```markdown
-`:corevector.incremental/no-engine`, `/not-modifiable`, `/unset-mod`,
+`:tools.incremental/no-engine`, `/not-modifiable`, `/unset-mod`,
 `/write-once`, `/engine-in-use`, `/not-versioned`, `/write-on-versioned`. One
 more, `/interval-invariant`, reports an internal-consistency failure rather
 than a misuse — if you ever see it, it is a bug in this library.

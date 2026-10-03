@@ -1,14 +1,19 @@
-# corevector.incremental
+# clj-tools-incremental
 
-Self-adjusting computation for Clojure: build a computation once out of
-modifiable cells, edit its inputs, and have only the parts that actually depend
-on the edit re-execute.
+`tools.incremental` provides self-adjusting computation for Clojure: build a
+computation once out of modifiable cells, edit its inputs, and have only the
+parts that actually depend on the edit re-execute.
 
 Runs unmodified on **JVM Clojure**, **Babashka**, and **clz**.
 No dependencies beyond `clojure.core`.
 
+The project was renamed from `corevector-incremental`. Update git dependencies
+to `https://github.com/artmsh/clj-tools-incremental.git` and namespace imports from
+`corevector.incremental` to `tools.incremental`, including subnamespaces.
+Error identities now use the `:tools.incremental/` prefix.
+
 ```clojure
-(require '[corevector.incremental :as inc])
+(require '[tools.incremental :as inc])
 
 (def state
   (inc/with-incremental []
@@ -83,7 +88,7 @@ way a fresh transient cell would be — so a reader that accumulates into one
 must reset it at the top of the reader, as above, or each re-execution piles
 its result on top of the last one's.
 
-`write!` refuses a versioned cell (`:corevector.incremental/write-on-versioned`)
+`write!` refuses a versioned cell (`:tools.incremental/write-on-versioned`)
 — `reset!`/`swap!` are its only write path. A `reset!`/`swap!` made from
 inside a reader during an active `propagate!` pass cascades to that cell's
 own dependents within the same pass, exactly like any other cell's dirty
@@ -117,7 +122,7 @@ rest of that reader's interval on its next re-execution.
 | `(reset! m v)` | Write `v` into a versioned `m`. Any number of times per run. |
 | `(swap! m f & args)` | `(reset! m (apply f (deref-mod m) args))`. |
 
-`corevector.incremental.debug` exposes the engine's accounting — `rerun-count`,
+`tools.incremental.debug` exposes the engine's accounting — `rerun-count`,
 `propagate-churn`, `memo-hits`, `live-reads`, `live-stamps`, `live-mods`,
 `live-memo`. It is **not** stable API: depend on relationships between those
 numbers (an edited engine's live counts equal a fresh one's; the memoized
@@ -126,7 +131,7 @@ variant churns less than the plain one), never on absolute values.
 Errors carry a stable programmatic identity in their `ex-data`. Match on
 `(:error (ex-data e))`, not on the message:
 
-`:corevector.incremental/no-engine`, `/not-modifiable`, `/not-continuation`,
+`:tools.incremental/no-engine`, `/not-modifiable`, `/not-continuation`,
 `/unset-mod`, `/write-once`, `/engine-in-use`, `/not-versioned`,
 `/write-on-versioned`. One
 more, `/interval-invariant`, reports an internal-consistency failure rather
@@ -136,7 +141,7 @@ than a misuse — if you ever see it, it is a bug in this library.
 
 **Destination cells must be created with 0-arg `(mod)`.** `(mod v)` records a
 write in the current run, so a `write!` to that same cell during the same run
-is a second write and throws `:corevector.incremental/write-once`. Write-once is
+is a second write and throws `:tools.incremental/write-once`. Write-once is
 enforced per run: after a `propagate!` begins a new run, the cell is writable
 again.
 
@@ -145,13 +150,13 @@ the old one stays, and no write is recorded. So a `write!` following a no-op
 write does not trip write-once.
 
 **`read` needs a value.** Reading a cell that has never been written throws
-`:corevector.incremental/unset-mod`; dependence edges only exist on cells that
+`:tools.incremental/unset-mod`; dependence edges only exist on cells that
 already hold something. With several modifiables the reads run left to right,
 so an earlier one's continuation has already run by the time a later unset cell
 throws.
 
 **The continuation comes first.** `(read m k)`, the argument order this library
-used before, throws `:corevector.incremental/not-continuation` rather than
+used before, throws `:tools.incremental/not-continuation` rather than
 failing obscurely later: a modifiable is a map, and maps are `IFn`, so nothing
 downstream would notice until it tried to call the cell as a continuation.
 
@@ -167,7 +172,7 @@ of 400 modifiables has been verified on all three supported runtimes.
 may be created on one thread and edited from another later, but two operations
 must never overlap on one engine. Nesting on one thread of control is fine —
 a body may `change!` and `propagate!` the graph it is still building. What
-throws `:corevector.incremental/engine-in-use` is an operation arriving from
+throws `:tools.incremental/engine-in-use` is an operation arriving from
 outside the running one, which is the shape that corrupts a trace. `future`
 conveys dynamic bindings read-only into a new thread on all three runtimes, so
 the guard cannot catch every overlap it might create; it catches the ones
@@ -193,7 +198,7 @@ Optional `clojure.spec.alpha` definitions live in `.spec/`, outside the default
 classpath, and are JVM-only. Load them explicitly with the `:spec` alias:
 
 ```sh
-clojure -M:spec -e "(require 'corevector.incremental.specs.alpha 'corevector.incremental.debug.specs.alpha)"
+clojure -M:spec -e "(require 'tools.incremental.specs.alpha 'tools.incremental.debug.specs.alpha)"
 ```
 
 Function argument instrumentation requires an explicit
@@ -219,12 +224,12 @@ hazard, and the memo acceptance criteria.
 
 ## Implementation notes
 
-`corevector.incremental.order-maint` is the virtual clock: a Bender-2002
+`tools.incremental.order-maint` is the virtual clock: a Bender-2002
 single-level order-maintenance structure, so comparing two points in execution
 order is an integer compare while inserting between two adjacent points stays
 O(1) amortized.
 
-`corevector.incremental.heap` is the dirty queue: an indexed binary min-heap keyed
+`tools.incremental.heap` is the dirty queue: an indexed binary min-heap keyed
 on clock position. The index is what lets a retired read be pulled out of the
 middle of the queue. That matters for more than tidiness — the reference
 implementation instead leaves retired reads in the queue to be skipped on pop,
